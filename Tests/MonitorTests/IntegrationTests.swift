@@ -29,10 +29,13 @@ import Testing
 
 @Test func liveSamples() async throws {
     let sampler = MonitorSampler()
-    let first = await sampler.sample(expanded: true, selected: nil)
+    let lifecycle = LifecycleCoordinator()
+    await lifecycle.markVerifiedActive()
+    let token = try #require(await lifecycle.beginOperation(module: .monitor, configRevision: 0))
+    let first = try #require(await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token))
     #expect(first.topProcesses.isEmpty)
     try await Task.sleep(for: .seconds(1))
-    let sample = await sampler.sample(expanded: true, selected: nil)
+    let sample = try #require(await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token))
     let gpu = try #require(sample.system.gpu.number)
     print("GPU=\(gpu)% rows=\(sample.rows.count)")
     #expect((0...100).contains(gpu))
@@ -46,7 +49,7 @@ import Testing
         #expect(ProcessSort(column: .cpu, order: order).precedes(known, unknown))
     }
     let key = try #require(Identity.read(getpid())).key
-    let collapsed = await sampler.sample(expanded: false, selected: key)
+    let collapsed = try #require(await sampler.sample(expanded: false, selected: key, lifecycle: lifecycle, token: token))
     #expect(collapsed.rows.map(\.id) == [.stable(key)])
     #expect((2...3).contains(collapsed.history.count))
     #expect(collapsed.history.last?.instant == collapsed.system.instant)
@@ -67,10 +70,7 @@ import Testing
 }
 
 @MainActor
-private func disposableApp() async throws -> NSRunningApplication {
-    let id = "local.monitor.test." + UUID().uuidString
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent(".build/\(id).app")
+private func disposableApp(id: String, url: URL) async throws -> NSRunningApplication {
     let mac = url.appendingPathComponent("Contents/MacOS")
     try FileManager.default.createDirectory(at: mac, withIntermediateDirectories: true)
     let plist = ["CFBundleIdentifier": id, "CFBundleExecutable": "MonitorProbe",
@@ -108,8 +108,15 @@ private func disposableApp() async throws -> NSRunningApplication {
 }
 
 @Test @MainActor func disposableConfirmation() async throws {
-    let app = try await disposableApp()
-    let url = try #require(app.bundleURL)
+    let id = "local.monitor.test." + UUID().uuidString
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent(".build/\(id).app")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    defer {
+        do { try FileManager.default.removeItem(at: url) }
+        catch { Issue.record("清理测试应用失败 \(error)") }
+    }
+    let app = try await disposableApp(id: id, url: url)
     let lifecycle = LifecycleCoordinator()
     let model = MonitorModel(lifecycle: lifecycle)
     model.setWindowVisible(true)
@@ -173,7 +180,8 @@ private func disposableApp() async throws -> NSRunningApplication {
     config.arguments = ["--allow"]
     let replacement = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
     let newKey = try #require(Identity.read(replacement.processIdentifier)).key
-    try #require(newKey != key && replacement.bundleURL == url)
+    try #require(newKey != key && replacement.bundleIdentifier == id
+                 && replacement.bundleURL?.standardizedFileURL.path == url.standardizedFileURL.path)
     await model.confirm(force)
     #expect(!replacement.isTerminated && !model.canRequest)
     try await Task.sleep(for: .seconds(2))
@@ -214,4 +222,56 @@ private func disposableApp() async throws -> NSRunningApplication {
     try await Task.sleep(for: .milliseconds(500))
     let restarted = try #require(model.snapshot)
     #expect(restarted.history.count == 1 && restarted.topProcesses.isEmpty)
+}
+
+@Test func discardedSamplesPreserveBaseline() async throws {
+    let lifecycle = LifecycleCoordinator()
+    await lifecycle.markVerifiedActive()
+    let token = try #require(await lifecycle.beginOperation(module: .monitor, configRevision: 0))
+    let sampler = MonitorSampler()
+    let key = try #require(Identity.read(getpid())).key
+    let first = try #require(await sampler.sample(expanded: false, selected: key, lifecycle: lifecycle, token: token))
+    try await Task.sleep(for: .milliseconds(1100))
+    let interrupted = Task {
+        await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token)
+    }
+    try await Task.sleep(for: .milliseconds(1))
+    interrupted.cancel()
+    #expect(await interrupted.value == nil)
+    await lifecycle.enterSuspension(.sleep)
+    let invalid = await sampler.sample(expanded: false, selected: nil, lifecycle: lifecycle, token: token)
+    #expect(invalid == nil)
+    await lifecycle.leaveSuspension(.sleep)
+    await lifecycle.markVerifiedActive()
+    let resumed = try #require(await lifecycle.beginOperation(module: .monitor, configRevision: 0))
+    try await Task.sleep(for: .milliseconds(1100))
+    let last = try #require(await sampler.sample(expanded: false, selected: key, lifecycle: lifecycle, token: resumed))
+    #expect(last.interval == last.system.instant - first.system.instant)
+    #expect(last.history.map(\.instant) == [first.system.instant, last.system.instant])
+    #expect(last.system.cpu.number != nil && last.rows.first?.cpu.number != nil)
+}
+
+@Test @MainActor func collapsedSelectionFollowsCurrentKey() async throws {
+    let lifecycle = LifecycleCoordinator()
+    let model = MonitorModel(lifecycle: lifecycle)
+    model.setWindowVisible(true)
+    await lifecycle.markVerifiedActive()
+    for _ in 0..<60 where model.snapshot?.enumerated != true {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    let own = try #require(Identity.read(getpid())).key
+    let parent = try #require(Identity.read(getppid())).key
+    let other = try #require(model.snapshot?.rows.first { $0.id == .stable(parent) })
+    model.select(other.id)
+    model.setWindowVisible(false)
+    for _ in 0..<30 where model.snapshot?.enumerated == true {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    try #require(model.snapshot?.rows.map(\.id) == [other.id])
+    model.select(.stable(own))
+    for _ in 0..<65 where model.selected?.id != .stable(own) {
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    #expect(model.snapshot?.rows.map(\.id) == [.stable(own)])
+    #expect(model.selected?.id == .stable(own))
 }

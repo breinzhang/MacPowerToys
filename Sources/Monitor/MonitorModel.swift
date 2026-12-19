@@ -19,6 +19,7 @@ public final class MonitorModel {
     private(set) var confirmation: Confirmation?
     private(set) var forceCandidate: Target?
     private(set) var observing: Target?
+    private var trackedKey: ProcessKey?
     private var menu = false
     private var window = false
     private var expanded: Bool { menu || window }
@@ -92,13 +93,17 @@ public final class MonitorModel {
     private func restart() {
         sampling?.cancel()
         guard active, let token else { return }
-        let key: ProcessKey? = if case .stable(let key) = selected?.id { key } else { nil }
         sampling = Task { [weak self, lifecycle, sampler, period, expanded] in
             var due = ContinuousClock.now
             while !Task.isCancelled, self != nil {
                 if await lifecycle.validateCommit(token: token) {
-                    let sample = await sampler.sample(expanded: expanded, selected: key)
-                    if await lifecycle.validateCommit(token: token), !Task.isCancelled { self?.publish(sample) }
+                    let key = self?.trackedKey
+                    if let sample = await sampler.sample(expanded: expanded, selected: key,
+                                                         lifecycle: lifecycle, token: token),
+                       await lifecycle.validateCommit(token: token), !Task.isCancelled,
+                       expanded || key == self?.trackedKey {
+                        self?.publish(sample)
+                    }
                 }
                 repeat { due += period } while due <= .now
                 try? await Task.sleep(until: due, clock: .continuous)
@@ -117,6 +122,9 @@ public final class MonitorModel {
             self?.stale = true
             self?.cancel("数据已过期")
         }
+        if selected == nil, let trackedKey {
+            selected = sample.rows.first { $0.id == .stable(trackedKey) }
+        }
         guard let selected else { return }
         checkExit()
         if let row = sample.rows.first(where: { $0.id == selected.id }) {
@@ -129,15 +137,18 @@ public final class MonitorModel {
 
     private func checkExit() {
         guard let selected, case .stable(let key) = selected.id else { return }
+        errno = 0
         let current = Identity.read(key.pid)
+        let missing = current == nil && errno == ESRCH
         if selected.target?.app.isTerminated == true || (current != nil && current?.key != key)
-            || (current == nil && errno == ESRCH) {
+            || missing {
             cancel("已退出")
         }
     }
 
     func select(_ id: ProcessID?) {
-        guard id != selected?.id else { return }
+        guard id != selected?.id || (id == nil && trackedKey != nil) else { return }
+        trackedKey = if case .stable(let key) = id { key } else { nil }
         cancel("")
         selected = snapshot?.rows.first { $0.id == id }
     }

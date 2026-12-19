@@ -1,4 +1,5 @@
 import Foundation
+import MacPowerToysCore
 
 public enum ProcessID: Hashable, Sendable {
     case stable(ProcessKey)
@@ -61,6 +62,7 @@ private struct TrendBuffer {
 }
 
 public actor MonitorSampler {
+    private var inFlight: UUID?
     private var counters: HostCounters?
     private var previous: [ProcessKey: Usage] = [:]
     private var history = TrendBuffer()
@@ -70,38 +72,41 @@ public actor MonitorSampler {
     public init() {}
 
     func reset() {
+        inFlight = nil
         counters = nil
         previous.removeAll()
         history = TrendBuffer()
         users.removeAll()
     }
 
-    func sample(expanded: Bool, selected: ProcessKey?) -> MonitorSnapshot {
+    func sample(expanded: Bool, selected: ProcessKey?, lifecycle: LifecycleCoordinator,
+                token: OperationToken) async -> MonitorSnapshot? {
+        guard !Task.isCancelled, inFlight == nil, token.module == .monitor else { return nil }
+        let sampleID = UUID()
+        inFlight = sampleID
+        defer { if inFlight == sampleID { inFlight = nil } }
         let now = ContinuousClock.now
         let interval = history.last.map { now - $0.instant }
         let gap = interval.map { $0 > lastPeriod * 1.5 } ?? true
-        lastPeriod = .seconds(expanded ? 1 : 5)
-        if gap { previous.removeAll(); counters = nil }
+        var accounts = users
         let host = mach_host_self()
         defer { mach_port_deallocate(mach_task_self_, host) }
         let total = ProcessInfo.processInfo.physicalMemory
         let current = HostCounters.read(host)
         let system = SystemSample(instant: now, timestamp: Date(),
-                                  cpu: current?.cpu(after: counters) ?? .unavailable(.failed),
+                                  cpu: current?.cpu(after: gap ? nil : counters) ?? .unavailable(.failed),
                                   memory: HostCounters.memory(host, total: total), gpu: HostCounters.gpu(),
                                   totalMemory: total, discontinuity: gap)
-        counters = current
-        let points = history.append(system)
         let pids = expanded ? Identity.allPIDs() : selected.map { [$0.pid] } ?? []
         var next: [ProcessKey: Usage] = [:]
-        let sampleID = UUID()
         var rows: [ProcessRow] = []
         for pid in pids ?? [] {
-            if Task.isCancelled { break }
+            if Task.isCancelled { return nil }
             errno = 0
             let identity = Identity.read(pid)
             let identityError: MissingReason = errno == EACCES || errno == EPERM ? .permission : .failed
             let path = Identity.path(pid)
+            errno = 0
             let usage = Usage.read(pid)
             let reason: MissingReason = errno == EACCES || errno == EPERM ? .permission : .failed
             guard let identity, identity == Identity.read(pid) else {
@@ -116,18 +121,23 @@ public actor MonitorSampler {
             let key = identity.key
             guard expanded || key == selected else { continue }
             next[key] = usage
-            if users[key.uid] == nil { users[key.uid] = accountName(key.uid) ?? "UID \(key.uid)" }
+            if accounts[key.uid] == nil { accounts[key.uid] = accountName(key.uid) ?? "UID \(key.uid)" }
             var target: Target?
             var restriction: String?
             do { target = try ProcessTerminationPolicy.evaluate(key) }
             catch { restriction = error.message }
             let fallback = path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "PID \(pid)"
             rows.append(ProcessRow(id: .stable(key), name: target?.name ?? (identity.name.isEmpty ? fallback : identity.name),
-                                   user: users[key.uid]!, path: target?.path ?? path,
-                                   cpu: usage?.cpu(after: previous[key]) ?? .unavailable(reason),
+                                   user: accounts[key.uid]!, path: target?.path ?? path,
+                                   cpu: usage?.cpu(after: gap ? nil : previous[key]) ?? .unavailable(reason),
                                    memory: usage.map { .value(Double($0.bytes), unit: "B", source: "ri_phys_footprint") }
                                        ?? .unavailable(reason), restriction: restriction, target: target))
         }
+        guard await lifecycle.validateCommit(token: token), inFlight == sampleID, !Task.isCancelled else { return nil }
+        lastPeriod = .seconds(expanded ? 1 : 5)
+        counters = current
+        let points = history.append(system)
+        users = accounts
         previous = next
         return MonitorSnapshot(system: system, interval: interval, rows: rows, history: points,
                                enumerated: expanded && pids != nil)
