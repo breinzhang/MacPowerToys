@@ -9,7 +9,8 @@ final class SystemLifecycleObserver {
 
     init(coordinator: LifecycleCoordinator,
          workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
-         screen: NotificationCenter = DistributedNotificationCenter.default()) {
+         screen: NotificationCenter = DistributedNotificationCenter.default(),
+         application: NotificationCenter = .default) {
         func observe(_ center: NotificationCenter, _ name: Notification.Name,
                      _ reason: SystemSuspensionReason, entering: Bool) {
             let registration = center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -25,7 +26,7 @@ final class SystemLifecycleObserver {
         observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification, .sessionResigned, entering: false)
         observe(screen, .init("com.apple.screenIsLocked"), .screenLocked, entering: true)
         observe(screen, .init("com.apple.screenIsUnlocked"), .screenLocked, entering: false)
-        observe(NotificationCenter.default, NSApplication.willTerminateNotification, .terminating, entering: true)
+        observe(application, NSApplication.willTerminateNotification, .terminating, entering: true)
     }
 
     func drain() async {

@@ -17,6 +17,7 @@ public struct LifecycleState: Sendable {
     public fileprivate(set) var suspensionReasons: Set<SystemSuspensionReason> = [.uncertain]
     public fileprivate(set) var enabled: Set<ModuleID>
     public fileprivate(set) var configRevisions: [ModuleID: UInt64] = [:]
+    public fileprivate(set) var pendingMicrophoneInvalidations = 0
     public fileprivate(set) var revoked: Set<ModuleID> = []
 }
 
@@ -90,6 +91,10 @@ public actor LifecycleCoordinator {
             operations[id] = nil
             operation.cancel?()
         }
+        publish()
+    }
+
+    private func publish() {
         for subscriber in subscribers.values { subscriber.yield(state) }
     }
 
@@ -112,9 +117,7 @@ public actor LifecycleCoordinator {
     public func enterSuspension(_ reason: SystemSuspensionReason) async {
         state.suspensionReasons.insert(reason)
         state.suspensionReasons.insert(.uncertain)
-        invalidate(Set(ModuleID.allCases))
-        await microphone.invalidate(before: state.generation, owners: [.dictation, .recording],
-                                    reason: .suspension(reason))
+        await invalidateAndStopCapture(Set(ModuleID.allCases), reason: .suspension(reason))
     }
 
     public func leaveSuspension(_ reason: SystemSuspensionReason) {
@@ -129,7 +132,8 @@ public actor LifecycleCoordinator {
     }
 
     public func markVerifiedActive() {
-        guard state.suspensionReasons == [.uncertain], pendingEvents.withLock({ $0 == 0 }) else { return }
+        guard state.suspensionReasons == [.uncertain], state.pendingMicrophoneInvalidations == 0,
+              pendingEvents.withLock({ $0 == 0 }) else { return }
         state.suspensionReasons.remove(.uncertain)
         invalidate(Set(ModuleID.allCases))
     }
@@ -137,32 +141,45 @@ public actor LifecycleCoordinator {
     public func setModuleEnabled(_ module: ModuleID, enabled: Bool) async {
         guard enabled != state.enabled.contains(module) else { return }
         if enabled { state.enabled.insert(module) } else { state.enabled.remove(module) }
-        invalidate([module])
-        if !enabled { await stopCapture(for: [module], reason: .moduleDisabled) }
+        if enabled {
+            invalidate([module])
+        } else {
+            await invalidateAndStopCapture([module], reason: .moduleDisabled)
+        }
     }
 
     @discardableResult
-    public func bumpConfigRevision(for module: ModuleID) -> UInt64 {
-        state.configRevisions[module, default: 0] += 1
-        invalidate([module])
-        return state.configRevisions[module, default: 0]
+    public func bumpConfigRevision(for module: ModuleID) async -> UInt64 {
+        let revision = state.configRevisions[module, default: 0] + 1
+        state.configRevisions[module] = revision
+        await invalidateAndStopCapture([module], reason: .configurationChanged)
+        return revision
     }
 
     public func revokePermission(affecting modules: Set<ModuleID>) async {
         state.revoked.formUnion(modules)
-        invalidate(modules)
-        await stopCapture(for: modules, reason: .permissionRevoked)
+        await invalidateAndStopCapture(modules, reason: .permissionRevoked)
     }
 
     public func restorePermission(affecting modules: Set<ModuleID>) {
-        state.revoked.subtract(modules)
-        invalidate(modules)
+        let restored = state.revoked.intersection(modules)
+        guard !restored.isEmpty else { return }
+        state.revoked.subtract(restored)
+        invalidate(restored)
     }
 
-    private func stopCapture(for modules: Set<ModuleID>, reason: MicrophoneReleaseReason) async {
+    private func invalidateAndStopCapture(_ modules: Set<ModuleID>, reason: MicrophoneReleaseReason) async {
         var owners = Set<MicrophoneOwner>()
         if modules.contains(.dictation) { owners.insert(.dictation) }
         if modules.contains(.recording) { owners.insert(.recording) }
+        guard !owners.isEmpty else {
+            invalidate(modules)
+            return
+        }
+        state.pendingMicrophoneInvalidations += 1
+        invalidate(modules)
         await microphone.invalidate(before: state.generation, owners: owners, reason: reason)
+        state.pendingMicrophoneInvalidations -= 1
+        publish()
     }
 }

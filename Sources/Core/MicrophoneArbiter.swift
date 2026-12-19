@@ -19,6 +19,7 @@ public enum MicrophoneReleaseReason: Sendable, Equatable {
     case suspension(SystemSuspensionReason)
     case permissionRevoked
     case moduleDisabled
+    case configurationChanged
 }
 
 public actor MicrophoneArbiter {
@@ -55,7 +56,7 @@ public actor MicrophoneArbiter {
 
     func invalidate(before generation: UInt64, owners: Set<MicrophoneOwner>, reason: MicrophoneReleaseReason) {
         for owner in owners { minimumGeneration[owner] = max(minimumGeneration[owner, default: 0], generation) }
-        if let currentLease, owners.contains(currentLease.owner) {
+        if let currentLease, currentLease.generation < generation, owners.contains(currentLease.owner) {
             forceReleaseAll(reason: reason)
         }
     }

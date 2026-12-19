@@ -8,11 +8,11 @@ import UserNotifications
 
 actor SystemPermissionsAdapter: PermissionProviderProtocol {
     private(set) var bookmarks: [PermissionKind: Data]
-    private let credentialService: String?
+    private let credentialServices: [String]
 
-    init(bookmarks: [PermissionKind: Data] = [:], credentialService: String? = nil) {
+    init(bookmarks: [PermissionKind: Data] = [:], credentialServices: [String] = []) {
         self.bookmarks = bookmarks
-        self.credentialService = credentialService
+        self.credentialServices = credentialServices
     }
 
     func refreshSnapshot() async -> PermissionSnapshot {
@@ -21,7 +21,9 @@ actor SystemPermissionsAdapter: PermissionProviderProtocol {
         return PermissionSnapshot(statuses: statuses)
     }
 
-    private var bundled: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+    private var bundled: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
 
     private func status(_ kind: PermissionKind) async -> PermissionStatus {
         switch kind {
@@ -58,20 +60,35 @@ actor SystemPermissionsAdapter: PermissionProviderProtocol {
                   FileManager.default.isWritableFile(atPath: url.path) else { return .denied }
             return .granted
         case .keychain:
-            guard let credentialService else { return .notDetermined }
-            let context = LAContext()
-            context.interactionNotAllowed = true
+            let results = credentialMetadata().values
+            if results.contains(.denied) { return .denied }
+            if results.isEmpty || results.contains(.missing) { return .notDetermined }
+            if results.contains(.unavailable) { return .unavailable("无法检查钥匙串") }
+            return .unavailable("仅确认凭证元数据存在，尚未验证密钥能否读取")
+        }
+    }
+
+    enum CredentialMetadataStatus: Sendable {
+        case present, missing, denied, unavailable
+    }
+
+    func credentialMetadata() -> [String: CredentialMetadataStatus] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var results: [String: CredentialMetadataStatus] = [:]
+        for service in credentialServices {
             let query: [CFString: Any] = [
-                kSecClass: kSecClassGenericPassword, kSecAttrService: credentialService,
+                kSecClass: kSecClassGenericPassword, kSecAttrService: service,
                 kSecUseAuthenticationContext: context, kSecReturnAttributes: true
             ]
-            switch SecItemCopyMatching(query as CFDictionary, nil) {
-            case errSecSuccess: return .granted
-            case errSecItemNotFound: return .notDetermined
-            case errSecInteractionNotAllowed, errSecAuthFailed: return .denied
-            default: return .unavailable("无法检查钥匙串")
+            results[service] = switch SecItemCopyMatching(query as CFDictionary, nil) {
+            case errSecSuccess: .present
+            case errSecItemNotFound: .missing
+            case errSecInteractionNotAllowed, errSecAuthFailed: .denied
+            default: .unavailable
             }
         }
+        return results
     }
 
     func requestPermission(_ kind: PermissionKind) async -> PermissionStatus {
