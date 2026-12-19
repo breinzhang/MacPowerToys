@@ -4,7 +4,7 @@ import MacPowerToysCore
 @main
 @MainActor
 final class MacPowerToysApp: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
+    private var status: StatusBarController?
 
     static func main() {
         if CommandLine.arguments.contains("--self-check") {
@@ -28,11 +28,20 @@ final class MacPowerToysApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "MacPowerToys"
+        NSApp.setActivationPolicy(.accessory)
         let menu = NSMenu()
-        menu.addItem(withTitle: "退出 MacPowerToys", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        item.menu = menu
-        statusItem = item
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(withTitle: "退出 MacPowerToys", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let item = NSMenuItem()
+        menu.addItem(item)
+        item.submenu = appMenu
+        NSApp.mainMenu = menu
+        let keys = CarbonHotkeyManager()
+        status = StatusBarController(model: ShellModel(state: AppShellState(), manager: keys), keys: keys)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        status?.shutdown()
     }
 }
