@@ -83,7 +83,7 @@ private struct TranslationResult: View {
     }
 }
 
-private final class SelectionCanvas: NSView {
+final class SelectionCanvas: NSView {
     let session: TranslationSession
     let geometry: SelectionGeometry
     var start: ((SelectionCanvas) -> Void)?
@@ -99,6 +99,18 @@ private final class SelectionCanvas: NSView {
     }
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
+    override var needsPanelToBecomeKey: Bool { true }
+
+    func focus() {
+        guard let panel = window as? NSPanel else { return }
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.initialFirstResponder = self
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(self)
+    }
+
+    override func cancelOperation(_ sender: Any?) { session.cancel() }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() {
         super.resetCursorRects()
@@ -191,6 +203,10 @@ private final class SelectionCanvas: NSView {
         session.adjust(pending)
     }
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            cancelOperation(nil)
+            return
+        }
         guard session.phase == .adjusting, origin == nil,
             let r = geometry.key(event.keyCode, shift: event.modifierFlags.contains(.shift), in: session.rect)
         else { return }
@@ -269,11 +285,12 @@ private final class SelectionCanvas: NSView {
                 self.dismiss()
                 return
             }
+            if self.showingTextResult { return }
             if event.type == .leftMouseDown || event.type == .rightMouseDown {
                 self.dismiss()
                 return
             }
-            if self.region || self.session.phase == .translating || self.session.phase == .result { return }
+            if self.region { return }
             if event.type == .leftMouseUp
                 || (event.type == .keyUp && event.modifierFlags.contains(.shift)
                     && (123...126).contains(event.keyCode))
@@ -298,7 +315,12 @@ private final class SelectionCanvas: NSView {
         }
     }
 
+    private var showingTextResult: Bool {
+        !region && (session.phase == .translating || session.phase == .result)
+    }
+
     @objc private func activated() {
+        guard !showingTextResult else { return }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID { dismiss() }
     }
     @objc public func dismiss() {
@@ -350,11 +372,13 @@ private final class SelectionCanvas: NSView {
                 panel.contentView = canvas
                 canvases.append(panel)
                 panel.orderFrontRegardless()
-                if display.frame.contains(NSEvent.mouseLocation) {
-                    panel.makeKey()
-                    panel.makeFirstResponder(canvas)
-                }
             }
+            let target = canvases.first { $0.frame.contains(NSEvent.mouseLocation) } ?? canvases.first
+            guard let canvas = target?.contentView as? SelectionCanvas else {
+                dismiss()
+                return
+            }
+            canvas.focus()
             monitor()
         }
     }
@@ -366,8 +390,7 @@ private final class SelectionCanvas: NSView {
             panel.orderOut(nil)
             return true
         }
-        canvas.window?.makeKey()
-        canvas.window?.makeFirstResponder(canvas)
+        canvas.focus()
         capture = Task { [weak self, weak canvas] in
             do {
                 let image = try await LocalVisionOCR.capture(id)
@@ -398,7 +421,9 @@ private final class SelectionCanvas: NSView {
                         dismiss()
                         return
                     }
-                } else if let snapshot = session.selection, (try? SelectionReader.probe()) != snapshot {
+                } else if session.phase == .textSelected, let snapshot = session.selection,
+                    (try? SelectionReader.probe()) != snapshot
+                {
                     dismiss()
                     return
                 }
@@ -406,7 +431,16 @@ private final class SelectionCanvas: NSView {
         }
     }
 
+    private func clearFloating() {
+        watch?.cancel()
+        watch = nil
+        floating?.orderOut(nil)
+        floating?.contentView = nil
+        floating = nil
+    }
+
     private func hint(_ text: String) {
+        clearFloating()
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) else {
             return
         }
@@ -417,15 +451,16 @@ private final class SelectionCanvas: NSView {
             rootView: Text(text).frame(width: 280, height: 44).background(.regularMaterial, in: Capsule()))
         floating = panel
         panel.orderFrontRegardless()
-        watch = Task { [weak self] in
+        watch = Task { [weak self, weak panel] in
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled, let panel, self?.floating === panel else { return }
             self?.dismiss()
         }
     }
 
     private func render() {
         if session.phase == .idle {
-            watch?.cancel()
+            clearFloating()
             capture?.cancel()
             region = false
             sourcePID = nil
@@ -434,9 +469,6 @@ private final class SelectionCanvas: NSView {
                 panel.contentView = nil
             }
             canvases = []
-            floating?.orderOut(nil)
-            floating?.contentView = nil
-            floating = nil
             return
         }
         for panel in canvases {

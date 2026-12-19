@@ -21,9 +21,13 @@ struct SelectionGeometry {
     }
 
     func selection(_ a: CGPoint, _ b: CGPoint) -> CGRect? {
-        let r = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized.intersection(screen)
-        guard !r.isEmpty else { return nil }
-        return fit(CGPoint(x: r.minX, y: r.minY), CGSize(width: max(8, r.width), height: max(8, r.height)))
+        clamped(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y))
+    }
+
+    func clamped(_ rect: CGRect) -> CGRect? {
+        let r = rect.standardized.intersection(screen)
+        guard !r.isEmpty, screen.width >= 8, screen.height >= 8 else { return nil }
+        return fit(r.origin, CGSize(width: max(8, r.width), height: max(8, r.height)))
     }
 
     func hit(_ point: CGPoint, in r: CGRect) -> Handle? {
@@ -45,7 +49,7 @@ struct SelectionGeometry {
         if [.right, .bottomRight, .topRight].contains(handle) { h = min(screen.maxX, max(l + 8, h + dx)) }
         if [.bottom, .bottomLeft, .bottomRight].contains(handle) { b = max(screen.minY, min(t - 8, b + dy)) }
         if [.top, .topLeft, .topRight].contains(handle) { t = min(screen.maxY, max(b + 8, t + dy)) }
-        return CGRect(x: l, y: b, width: h - l, height: t - b)
+        return fit(CGPoint(x: l, y: b), CGSize(width: max(8, h - l), height: max(8, t - b)))
     }
 
     func key(_ code: UInt16, shift: Bool, in r: CGRect) -> CGRect? {
@@ -56,9 +60,17 @@ struct SelectionGeometry {
     }
 
     private func fit(_ p: CGPoint, _ size: CGSize) -> CGRect {
-        CGRect(
-            x: max(screen.minX, min(p.x, screen.maxX - size.width)),
-            y: max(screen.minY, min(p.y, screen.maxY - size.height)), width: size.width, height: size.height)
+        func origin(_ value: CGFloat, _ length: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
+            let limit = high - length
+            // 跨零坐标时，减去长度再加回可能向上舍入到屏幕外。
+            let upper = limit + length > high ? limit.nextDown : limit
+            return max(low, min(value, upper))
+        }
+        let width = min(size.width, screen.width)
+        let height = min(size.height, screen.height)
+        return CGRect(
+            x: origin(p.x, width, screen.minX, screen.maxX),
+            y: origin(p.y, height, screen.minY, screen.maxY), width: width, height: height)
     }
 
     func panel(_ r: CGRect, size: CGSize) -> CGRect {

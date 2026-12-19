@@ -25,8 +25,20 @@ import MacPowerToysCore
         guard CFGetTypeID(value) == AXUIElementGetTypeID() else { throw Failure.unsafe }
         let child = value as! AXUIElement
         var owner: pid_t = 0
-        guard AXUIElementGetPid(child, &owner) == .success, owner == pid else { throw Failure.unsafe }
+        guard AXUIElementSetMessagingTimeout(child, 0.5) == .success,
+            AXUIElementGetPid(child, &owner) == .success, owner == pid
+        else { throw Failure.unsafe }
         return child
+    }
+
+    static func permitsSubrole(_ status: AXError, _ name: String?) -> Bool {
+        switch status {
+        case .attributeUnsupported, .noValue: return name == nil
+        case .success:
+            guard let name, !name.isEmpty else { return false }
+            return name != kAXSecureTextFieldSubrole && !name.localizedCaseInsensitiveContains("password")
+        default: return false
+        }
     }
 
     static func probe() throws -> Snapshot {
@@ -38,7 +50,7 @@ import MacPowerToysCore
         else { throw Failure.unsafe }
         let pid = front.processIdentifier
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.15)
+        guard AXUIElementSetMessagingTimeout(app, 0.5) == .success else { throw Failure.unavailable }
         let window = try child(app, kAXFocusedWindowAttribute, pid: pid)
         let field = try child(app, kAXFocusedUIElementAttribute, pid: pid)
         guard try child(field, kAXWindowAttribute, pid: pid) == window,
@@ -48,11 +60,7 @@ import MacPowerToysCore
         else { throw Failure.unsafe }
         var subrole: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        if status == .success {
-            guard let name = subrole as? String, name != kAXSecureTextFieldSubrole else { throw Failure.unsafe }
-        } else if role == kAXTextFieldRole || (status != .attributeUnsupported && status != .noValue) {
-            throw Failure.unsafe
-        }
+        guard permitsSubrole(status, subrole as? String) else { throw Failure.unsafe }
         let value = try attribute(field, kAXSelectedTextRangeAttribute)
         var range = CFRange()
         var box = CGRect.zero

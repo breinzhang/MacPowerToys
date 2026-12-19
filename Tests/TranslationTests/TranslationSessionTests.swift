@@ -275,3 +275,97 @@ private final class Loopback: Sendable {
         #expect(session.output.isEmpty && session.phase == .idle && retained == nil)
     }
 }
+
+@MainActor @Test func selectionCanvasKeyboardAndFractionalEdges() async throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let lifecycle = LifecycleCoordinator()
+    await lifecycle.markVerifiedActive()
+    let session = TranslationSession(
+        lifecycle: lifecycle, store: SettingsStore(directory: directory),
+        credentials: DirectoryCredentials(root: directory))
+    try #require(await session.begin())
+    let screen = CGRect(x: -99.9, y: -99.9, width: 300, height: 300)
+    let geometry = SelectionGeometry(screen: screen)
+    let edge = CGRect(x: 167.8, y: 167.8, width: 32.3, height: 32.3)
+    #expect(edge.maxX > screen.maxX && edge.maxY > screen.maxY)
+    session.freeze(try sample(), on: screen, display: nil)
+    session.adjust(edge)
+    #expect(session.phase == .adjusting && screen.contains(session.rect))
+    let moved = geometry.adjust(CGRect(x: -15, y: -15, width: 32.3, height: 32.3), .move, dx: 500, dy: 500)
+    #expect(moved.maxX <= screen.maxX && moved.maxY <= screen.maxY)
+    let drag = try #require(geometry.selection(CGPoint(x: 250, y: 250), CGPoint(x: -18.2, y: -35.1)))
+    #expect(screen.contains(drag))
+    session.adjust(drag)
+    let canvas = SelectionCanvas(session, screen: screen)
+    #expect(canvas.acceptsFirstResponder && canvas.needsPanelToBecomeKey)
+    func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags) throws {
+        let event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code))
+        canvas.keyDown(with: event)
+    }
+    try press(123, [])
+    #expect(session.rect.minX == drag.minX - 1)
+    try press(125, .shift)
+    #expect(abs(session.rect.height - (drag.height - 1)) < 0.000001)
+    try press(53, [])
+    #expect(session.phase == .idle && session.frame == nil)
+}
+
+@MainActor @Test func selectionSubroleSafety() {
+    #expect(SelectionReader.permitsSubrole(.attributeUnsupported, nil))
+    #expect(SelectionReader.permitsSubrole(.noValue, nil))
+    #expect(SelectionReader.permitsSubrole(.success, "AXSearchField"))
+    #expect(!SelectionReader.permitsSubrole(.success, kAXSecureTextFieldSubrole))
+    #expect(!SelectionReader.permitsSubrole(.success, "AXPasswordField"))
+    #expect(!SelectionReader.permitsSubrole(.success, nil))
+    #expect(!SelectionReader.permitsSubrole(.cannotComplete, nil))
+}
+
+@MainActor @Test func selectedTextSurvivesFocusLoss() async throws {
+    let server = try Loopback()
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let credentials = DirectoryCredentials(root: root)
+    let store = SettingsStore(directory: root, credentials: credentials)
+    _ = await store.load()
+    let profile = AIServiceProfile(name: "local", baseURLString: server.url, modelID: "test")
+    try await store.upsertProfile(profile, role: .translate)
+    try await store.selectActiveProfile(role: .translate, profileID: profile.id)
+    let lifecycle = LifecycleCoordinator()
+    await lifecycle.markVerifiedActive()
+    let session = TranslationSession(lifecycle: lifecycle, store: store, credentials: credentials)
+    try #require(await session.begin())
+    let app = AXUIElementCreateApplication(getpid())
+    let anchor = CGRect(x: 30, y: 60, width: 80, height: 18)
+    session.stage(
+        .init(
+            pid: getpid(), window: app, element: app, range: NSRange(location: 0, length: 5),
+            bounds: anchor))
+    let (operation, _) = try #require(session.takeSelection())
+    #expect(session.selection == nil && session.rect == anchor)
+    #expect(session.takeSelection() == nil)
+    let response = #"{"choices":[{"message":{"content":"译文"},"finish_reason":"stop"}]}"#
+    let first = server.respond(response, delay: .milliseconds(450))
+    session.submitSelectedText("Hello", operation: operation)
+    try await until { session.phase != .translating }
+    try #require(session.phase == .result && session.output == "译文")
+    #expect(try await first.value.contains("Hello"))
+    session.source = "Edited original"
+    session.language = "日语"
+    let failed = server.respond("{}", status: 500)
+    session.retry()
+    try await until { session.phase != .translating }
+    let request = try await failed.value
+    #expect(request.contains("Edited original") && request.contains("日语"))
+    try #require(session.phase == .result && session.message == AIServiceError.server.rawValue)
+    let retried = server.respond(response)
+    session.retry()
+    try await until { session.phase != .translating }
+    #expect(try await retried.value.contains("Edited original"))
+    #expect(session.output == "译文" && session.selection == nil && session.recognitions == 0)
+    session.cancel()
+}
