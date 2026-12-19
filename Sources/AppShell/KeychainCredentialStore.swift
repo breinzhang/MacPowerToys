@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 import MacPowerToysCore
 
 struct KeychainCredentialStore: CredentialStoreProtocol {
@@ -50,19 +51,41 @@ struct KeychainCredentialStore: CredentialStoreProtocol {
     }
 
     func deleteAll(role: AIServiceRole, profileID: UUID, keeping: Int?) throws {
-        var match = query(role)
-        match[kSecMatchLimit as String] = kSecMatchLimitAll
-        match[kSecReturnAttributes as String] = true
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(match as CFDictionary, &result)
-        if status == errSecItemNotFound { return }
-        try check(status)
-        guard let rows = result as? [[String: Any]] else { throw Failure(status: errSecDecode) }
+        let rows = try attributes(role)
         let prefix = profileID.uuidString + ".v"
         for row in rows {
             guard let account = row[kSecAttrAccount as String] as? String, account.hasPrefix(prefix),
                   let version = Int(account.dropFirst(prefix.count)), version != keeping else { continue }
             try delete(role: role, profileID: profileID, version: version)
         }
+    }
+
+    func count(role: AIServiceRole) throws -> Int {
+        try attributes(role).count
+    }
+
+    func removeAll(role: AIServiceRole) throws {
+        for row in try attributes(role) {
+            guard let account = row[kSecAttrAccount as String] as? String else { continue }
+            var match = query(role)
+            match[kSecAttrAccount as String] = account
+            SecItemDelete(match as CFDictionary)
+        }
+        guard try count(role: role) == 0 else { throw SettingsError.cleanupRequired }
+    }
+
+    private func attributes(_ role: AIServiceRole) throws -> [[String: Any]] {
+        var match = query(role)
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        match[kSecUseAuthenticationContext as String] = context
+        match[kSecMatchLimit as String] = kSecMatchLimitAll
+        match[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(match as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        try check(status)
+        guard let rows = result as? [[String: Any]] else { throw Failure(status: errSecDecode) }
+        return rows
     }
 }

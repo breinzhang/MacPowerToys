@@ -73,6 +73,7 @@ struct MainMenuPanelView: View {
                     }
                     .buttonStyle(.accessoryBarAction)
                     .buttonBorderShape(.capsule)
+                    .accessibilityHint("打开番茄钟")
                     .accessibilityLabel("番茄钟，剩余\(seconds / 60)分\(seconds % 60)秒")
                 }
             }
@@ -91,6 +92,7 @@ struct MainMenuPanelView: View {
                             .chartXAxis(.hidden).chartYAxis(.hidden)
                             .chartXScale(domain: 0...59).chartYScale(domain: 0...100)
                             .frame(height: 36)
+                            .accessibilityLabel(metric.rawValue + " 最近 60 秒趋势")
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -99,7 +101,7 @@ struct MainMenuPanelView: View {
                 HStack {
                     Text("CPU 占用前十").font(.headline)
                     Spacer()
-                    Button("查看进程", action: processes)
+                    Button("查看进程", action: processes).accessibilityHint("打开进程列表")
                 }
                 if menu.processes.isEmpty {
                     ContentUnavailableView("暂无进程数据", systemImage: "waveform.path.ecg")
@@ -118,8 +120,8 @@ struct MainMenuPanelView: View {
                 if menu.pomodoroEnabled { Button("番茄钟", action: timer) }
                 Button("独立录音", action: recording).disabled(!model.state.enabled.contains(.recording))
                 Spacer()
-                Button("设置", action: settings)
-                Button("退出") { NSApp.terminate(nil) }
+                Button("设置", action: settings).accessibilityHint("打开设置窗口")
+                Button("退出") { NSApp.terminate(nil) }.accessibilityHint("退出 MacPowerToys")
             }
         }
         .frame(width: 364)

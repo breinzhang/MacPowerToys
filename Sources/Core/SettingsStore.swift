@@ -2,6 +2,8 @@ import Foundation
 import Darwin
 
 public protocol CredentialStoreProtocol: Sendable {
+    func count(role: AIServiceRole) throws -> Int
+    func removeAll(role: AIServiceRole) throws
     func write(_ data: Data, role: AIServiceRole, profileID: UUID, version: Int) throws
     func read(role: AIServiceRole, profileID: UUID, version: Int) throws -> Data
     func delete(role: AIServiceRole, profileID: UUID, version: Int) throws
@@ -12,6 +14,7 @@ public actor SettingsStore {
     public nonisolated let fileURL: URL
     private let credentials: (any CredentialStoreProtocol)?
     private let files = FileManager.default
+    private var stopped = false
     private var current: AppSettingsDocument?
 
     public init(directory: URL = URL.applicationSupportDirectory.appending(path: "MacPowerToys"),
@@ -81,6 +84,7 @@ public actor SettingsStore {
 
     public func load() -> SettingsLoadState {
         struct Header: Decodable { let schemaVersion: Int }
+        guard !stopped else { return .readOnlyCorrupted(reason: .readOnly, rawFileURL: fileURL) }
         current = nil
         do {
             try prepare(fileURL.deletingLastPathComponent())
@@ -184,5 +188,28 @@ public actor SettingsStore {
         document.aiServices[role]?.activeProfileID = profileID
         try commit(document)
         return document
+    }
+
+    func credentialCount() throws -> Int {
+        if let current {
+            return current.aiServices.values.flatMap(\.profiles).count(where: \.hasStoredCredential)
+        }
+        guard let credentials else { throw SettingsError.credentialUnavailable }
+        return try AIServiceRole.allCases.reduce(0) { try $0 + credentials.count(role: $1) }
+    }
+
+    func stopWriting() {
+        stopped = true
+        current = nil
+    }
+
+    func removeCredentials() -> Int {
+        guard stopped, let credentials else { return 0 }
+        var failures = 0
+        for role in AIServiceRole.allCases {
+            do { try credentials.removeAll(role: role) }
+            catch { failures += 1 }
+        }
+        return failures
     }
 }

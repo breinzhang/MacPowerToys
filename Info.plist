@@ -20,6 +20,8 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在你启动语音输入或独立录音时使用麦克风采集声音。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
