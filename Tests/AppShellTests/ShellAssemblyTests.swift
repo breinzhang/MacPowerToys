@@ -3,6 +3,7 @@ import AVFoundation
 import Testing
 import MacPowerToysCore
 @testable import AppShell
+@testable import MacPowerToysInputMethod
 
 @MainActor @Test(arguments: ["normal", "corrupt", "future"])
 func shellCleanup(_ mode: String) async throws {
@@ -45,6 +46,7 @@ func shellCleanup(_ mode: String) async throws {
     if mode != "normal" { #expect(try Data(contentsOf: store.fileURL) == original) }
     #expect(await model.clean(plan).isEmpty)
     #expect(model.suppressWrites)
+    #expect(model.inputMethodRulesController.onChange == nil)
     await model.terminate()
     #expect(await model.lifecycle.state.suspensionReasons.contains(.terminating))
     #expect(await model.lifecycle.state.enabled.contains(.monitor) == (mode == "normal"))
@@ -82,4 +84,119 @@ func shellCleanup(_ mode: String) async throws {
     guard case .loaded(let result) = await store.load() else { Issue.record("读取失败"); return }
     #expect(result.modules[.monitor] == true)
     #expect(result.hotkeys[.dictation] == HotkeyAction.dictation.defaultCombo)
+}
+
+@MainActor @Test func shellInputMethodAssembly() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = SettingsStore(directory: root)
+    let manager = CarbonHotkeyManager()
+    defer {
+        manager.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules = document.modules.mapValues { _ in false }
+    document.modules[.inputMethod] = true
+    let rule = InputMethodRuleRecord(bundleID: "org.example.editor", displayName: "Editor",
+                                     sourceID: "com.apple.keylayout.ABC", sourceName: "ABC")
+    document.inputMethodRules = [rule]
+    try await store.save(document)
+    let model = await ShellModel.launch(store: store, manager: manager)
+    let controller = model.inputMethodRulesController
+    #expect(controller.onChange != nil)
+    #expect(controller.rules == [rule])
+    #expect(controller.moduleEnabled)
+    model.observer?.stop()
+    await model.observer?.drain()
+    await model.lifecycle.enterSuspension(.sleep)
+    #expect(await model.lifecycle.beginOperation(module: .inputMethod, configRevision: 0) == nil)
+
+    func checkEnabled(_ enabled: Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let state = await model.lifecycle.state
+            if state.enabled.contains(.inputMethod) == enabled,
+               model.state.enabled.contains(.inputMethod) == enabled,
+               controller.moduleEnabled == enabled { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.moduleEnabled == enabled)
+        #expect(model.state.enabled.contains(.inputMethod) == enabled)
+        #expect(await model.lifecycle.state.enabled.contains(.inputMethod) == enabled)
+        guard case .loaded(let saved) = await store.load() else { Issue.record("读取失败"); return }
+        #expect(saved.modules[.inputMethod] == enabled)
+    }
+
+    try await controller.setModuleEnabled(false)
+    try await checkEnabled(false)
+    try await controller.setEnabled(false, bundleID: rule.bundleID)
+    model.setModule(.monitor, enabled: true)
+    model.setModule(.inputMethod, enabled: true)
+    try await checkEnabled(true)
+    #expect(await model.lifecycle.state.suspensionReasons.contains(.sleep))
+    let cleaner = try #require(model.cleaner)
+    let plan = try await cleaner.plan([.backups])
+    #expect(await model.clean(plan).isEmpty)
+    #expect(controller.onChange != nil)
+    await model.terminate()
+    #expect(controller.onChange == nil)
+    #expect(await model.lifecycle.state.suspensionReasons.contains(.terminating))
+    guard case .loaded(let saved) = await store.load() else { Issue.record("读取失败"); return }
+    #expect(saved.modules[.monitor] == true)
+    #expect(saved.inputMethodRules == controller.rules)
+    #expect(saved.inputMethodRules.first?.enabled == false)
+}
+
+@MainActor @Test func rapidInputMethodChangesDrainInOrder() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = SettingsStore(directory: root)
+    let manager = CarbonHotkeyManager()
+    defer {
+        manager.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules = document.modules.mapValues { _ in false }
+    try await store.save(document)
+    let model = await ShellModel.launch(store: store, manager: manager)
+    model.observer?.stop()
+    await model.observer?.drain()
+    await model.lifecycle.enterSuspension(.sleep)
+    let controller = model.inputMethodRulesController
+
+    func verify(_ expected: Bool) async throws {
+        // 服务没有公开开关读接口，锁屏时也无法用前台切换结果判断。
+        let service = Mirror(reflecting: model.switchingService)
+        let enabled = try #require(service.descendant("_enabled") as? Bool)
+        #expect(enabled == expected)
+        #expect(controller.moduleEnabled == expected)
+        #expect(model.state.enabled.contains(.inputMethod) == expected)
+        #expect(await model.lifecycle.state.enabled.contains(.inputMethod) == expected)
+        guard case .loaded(let saved) = await store.load() else { Issue.record("读取失败"); return }
+        #expect(saved.modules[.inputMethod] == expected)
+    }
+
+    for target in [true, false] {
+        for index in 0..<24 {
+            let enabled = index.isMultiple(of: 2)
+            model.setModule(.inputMethod, enabled: enabled)
+            if index.isMultiple(of: 3) { try await controller.setModuleEnabled(!enabled) }
+        }
+        model.setModule(.inputMethod, enabled: target)
+        await model.drainSettingsChanges()
+        try await verify(target)
+
+        await model.lifecycle.setModuleEnabled(.inputMethod, enabled: !target)
+        model.setModule(.inputMethod, enabled: target)
+        await model.drainSettingsChanges()
+        try await verify(target)
+    }
+
+    for index in 0..<25 { model.setModule(.inputMethod, enabled: index.isMultiple(of: 2)) }
+    await model.terminate()
+    try await verify(true)
+    #expect(controller.onChange == nil)
+    #expect(await model.lifecycle.state.suspensionReasons.contains(.terminating))
 }

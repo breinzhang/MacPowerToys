@@ -1,6 +1,23 @@
 import SwiftUI
 import UserNotifications
 import MacPowerToysCore
+import MacPowerToysInputMethod
+
+private extension SettingsStore {
+    func saveShellChange(module: ModuleID?, state: AppShellState) throws {
+        var document: AppSettingsDocument
+        switch load() {
+        case .loaded(let value), .migrated(let value, _): document = value
+        case .readOnlyCorrupted, .readOnlyUnsupportedSchema: throw SettingsError.readOnly
+        }
+        if let module {
+            document.modules[module] = state.enabled.contains(module)
+        } else {
+            document.hotkeys = state.hotkeys
+        }
+        try save(document)
+    }
+}
 
 extension HotkeyAction {
     var title: String {
@@ -23,7 +40,9 @@ final class ShellModel {
     var error: String?
     private let manager: any HotkeyRegistering
 
-    private var document: AppSettingsDocument?
+    let inputMethodRulesController: InputMethodRulesController
+    let switchingService: InputMethodSwitchingService
+    @ObservationIgnored private var inputSubscription: Task<Void, Never>?
     private(set) var readOnlyMessage: String?
     private(set) var permissions: PermissionSnapshot?
     private(set) var suppressWrites = false
@@ -32,7 +51,7 @@ final class ShellModel {
     private let permissionsAdapter = SystemPermissionsAdapter()
     let lifecycle: LifecycleCoordinator
     private(set) var observer: SystemLifecycleObserver?
-    private var store: SettingsStore?
+    private let store: SettingsStore
     @ObservationIgnored private var subscription: Task<Void, Never>?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var cleanup: Task<[String], Never>?
@@ -59,15 +78,27 @@ final class ShellModel {
             state.enabled.removeAll()
             AppLogger(.settings, .load, .readOnly, since: start).record()
         }
-        let model = ShellModel(state: state, manager: manager)
-        model.document = document
-        model.store = store
+        let model = ShellModel(state: state, manager: manager, store: store)
         model.readOnlyMessage = message
         model.cleaner = LocalDataCleaner(store: store) {
             guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return }
             let center = UNUserNotificationCenter.current()
             center.removeAllPendingNotificationRequests()
             center.removeAllDeliveredNotifications()
+        }
+        let controller = model.inputMethodRulesController
+        do {
+            try await controller.reload()
+        } catch {
+            model.readOnlyMessage = message ?? "无法读取输入法配置，当前为只读模式。"
+        }
+        await model.enqueueInputMethodSync(requested: nil).value
+        model.switchingService.start()
+        model.inputSubscription = Task { [weak model] in
+            for await _ in Observations({ controller.moduleEnabled }) {
+                guard !Task.isCancelled else { return }
+                await model?.enqueueInputMethodSync(requested: nil).value
+            }
         }
         let coordinator = model.lifecycle
         model.observer = SystemLifecycleObserver(coordinator: coordinator)
@@ -81,6 +112,42 @@ final class ShellModel {
             }
         }
         return model
+    }
+
+    @discardableResult
+    private func enqueueInputMethodSync(requested: Bool?) -> Task<Void, Never> {
+        let task = Task { [weak self, pending, inputMethodRulesController, lifecycle] in
+            await pending?.value
+            if let requested {
+                do {
+                    try await inputMethodRulesController.setModuleEnabled(requested)
+                } catch {
+                    self?.error = "输入法配置保存失败，请检查目录写入权限。"
+                }
+            }
+            while let self {
+                let enabled = inputMethodRulesController.moduleEnabled
+                switchingService.handleModuleEnabledChanged(enabled)
+                await lifecycle.setModuleEnabled(.inputMethod, enabled: enabled)
+                guard enabled == inputMethodRulesController.moduleEnabled else { continue }
+                if state.enabled.contains(.inputMethod) != enabled {
+                    if enabled { state.enabled.insert(.inputMethod) }
+                    else { state.enabled.remove(.inputMethod) }
+                }
+                return
+            }
+        }
+        pending = task
+        return task
+    }
+
+    func drainSettingsChanges() async {
+        await pending?.value
+    }
+
+    private func stopInputMethod() {
+        inputSubscription?.cancel()
+        switchingService.stop()
     }
 
     func verifySession() async {
@@ -99,8 +166,14 @@ final class ShellModel {
     func clean(_ plan: CleanupPlan) async -> [String] {
         guard let cleaner, !cleaning else { return ["无法开始清理。"] }
         cleaning = true
-        defer { cleaning = false }
+        switchingService.stop()
+        defer {
+            cleaning = false
+            if !suppressWrites { switchingService.start() }
+        }
         if plan.selected.contains(.settings) {
+            inputSubscription?.cancel()
+            enqueueInputMethodSync(requested: nil)
             suppressWrites = true
             readOnlyMessage = "已停止配置写入，请在清理完成后退出应用。"
         }
@@ -115,24 +188,23 @@ final class ShellModel {
 
     func terminate() async {
         suppressWrites = true
+        stopInputMethod()
         subscription?.cancel()
         observer?.stop()
         await observer?.drain()
         await lifecycle.enterSuspension(.terminating)
-        await pending?.value
+        if inputSubscription != nil { enqueueInputMethodSync(requested: nil) }
+        await drainSettingsChanges()
         _ = await cleanup?.value
     }
 
     private func persist(module: ModuleID? = nil) {
-        guard let store, var value = document, !suppressWrites else { return }
-        if let module { value.modules[module] = state.enabled.contains(module) }
-        if module == nil { value.hotkeys = state.hotkeys }
-        document = value
-        pending = Task { [weak self, pending, lifecycle, value] in
+        guard readOnlyMessage == nil, !suppressWrites else { return }
+        pending = Task { [weak self, pending, lifecycle, state, store] in
             await pending?.value
-            if let module { await lifecycle.setModuleEnabled(module, enabled: value.modules[module] == true) }
+            if let module { await lifecycle.setModuleEnabled(module, enabled: state.enabled.contains(module)) }
             let start = ContinuousClock.now
-            do { try await store.save(value) }
+            do { try await store.saveShellChange(module: module, state: state) }
             catch {
                 AppLogger(.settings, .save, .storage, since: start).record()
                 self?.error = "配置保存失败，请检查目录写入权限。"
@@ -140,12 +212,18 @@ final class ShellModel {
         }
     }
 
-    isolated deinit { subscription?.cancel() }
+    isolated deinit {
+        subscription?.cancel()
+        stopInputMethod()
+    }
 
-    init(state: AppShellState, manager: any HotkeyRegistering) {
+    init(state: AppShellState, manager: any HotkeyRegistering, store: SettingsStore) {
+        self.store = store
+        inputMethodRulesController = InputMethodRulesController(store: store)
         self.state = state
         self.manager = manager
         lifecycle = LifecycleCoordinator(enabled: state.enabled)
+        switchingService = InputMethodSwitchingService(controller: inputMethodRulesController, lifecycle: lifecycle)
         for action in HotkeyAction.allCases where state.enabled.contains(action.module) {
             do {
                 try manager.replace(action, with: state.hotkeys[action])
@@ -161,6 +239,10 @@ final class ShellModel {
 
     func setModule(_ module: ModuleID, enabled: Bool) {
         guard readOnlyMessage == nil, !suppressWrites else { return }
+        if module == .inputMethod {
+            enqueueInputMethodSync(requested: enabled)
+            return
+        }
         let actions = HotkeyAction.allCases.filter { $0.module == module }
         do {
             for action in actions {

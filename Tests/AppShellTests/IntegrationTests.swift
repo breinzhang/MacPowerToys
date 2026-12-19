@@ -47,12 +47,14 @@ import MacPowerToysCore
     #expect(!panel.canBecomeMain)
 }
 
-@MainActor @Test func statusItemsAndPanels() throws {
+@MainActor @Test func statusItemsAndPanels() async throws {
     _ = NSApplication.shared
     let keys = CarbonHotkeyManager()
     var state = AppShellState()
     state.enabled = [.monitor, .pomodoro]
-    let model = ShellModel(state: state, manager: keys)
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: root))
     let status = StatusBarController(model: model, keys: keys)
     defer { status.shutdown() }
     let button = try #require(status.primary.button)
@@ -82,6 +84,7 @@ import MacPowerToysCore
     #expect(model.state.remainingSeconds == 1500)
     model.setModule(.pomodoro, enabled: true)
     #expect(status.timeItem?.button?.title == "25:00")
+    await model.terminate()
 }
 
 @MainActor @Test func panelTracksContentSize() async throws {
@@ -89,7 +92,9 @@ import MacPowerToysCore
     let keys = CarbonHotkeyManager()
     var state = AppShellState()
     state.enabled = [.monitor, .pomodoro]
-    let model = ShellModel(state: state, manager: keys)
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: root))
     let status = StatusBarController(model: model, keys: keys)
     defer { status.shutdown() }
     let button = try #require(status.primary.button)
@@ -113,6 +118,7 @@ import MacPowerToysCore
             #expect(panel.frame.height < expanded.height)
         }
     }
+    await model.terminate()
 }
 
 @MainActor @Test func lastWindowRestoresAccessoryPolicy() {
