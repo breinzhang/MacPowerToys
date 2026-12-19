@@ -1,6 +1,7 @@
 import SwiftUI
 import Carbon
 import MacPowerToysCore
+import MacPowerToysInputMethod
 
 @MainActor
 final class AccessoryDockCoordinator: NSObject {
@@ -98,58 +99,68 @@ struct SettingsRootView: View {
             .navigationSplitViewColumnWidth(min: 150, ideal: 170)
         } detail: {
             let current = section ?? .general
-            Form {
-                if let message = model.readOnlyMessage {
-                    Label(message, systemImage: "lock.fill")
-                }
-                if let module = current.module {
-                    Section {
-                        Toggle("启用" + current.title, isOn: Binding(
-                            get: { model.state.enabled.contains(module) },
-                            set: { model.setModule(module, enabled: $0) }))
-                        .disabled(model.readOnlyMessage != nil)
-                        .accessibilityHint("控制此模块及其快捷键")
-                        LabeledContent("配置", value: "暂未提供")
-                    }
-                } else {
-                    Section("全局快捷键") {
-                        ForEach(HotkeyAction.allCases, id: \.self) { action in
-                            if let combo = model.state.hotkeys[action] {
-                                let listening = model.recordingKey == action
-                                LabeledContent(action.title) {
-                                    Button(listening ? "请按组合键" : combo.enabled ? combo.display : "录制快捷键") {
-                                        model.error = nil
-                                        model.recordingKey = listening ? nil : action
-                                    }
-                                    .accessibilityLabel(action.title + (listening ? "，请按组合键，Esc 取消" : "，录制快捷键"))
-                                    .accessibilityValue(combo.enabled ? combo.display : "已关闭")
-                                    .accessibilityHint("按下组合键进行录制，按 Esc 取消")
-                                    Button("清除") {
-                                        var disabled = combo
-                                        disabled.enabled = false
-                                        model.bind(action, to: disabled)
-                                    }
-                                    .disabled(!combo.enabled)
-                                    .accessibilityLabel("清除" + action.title + "快捷键")
-                                }
-                            }
-                        }
-                    }
-                    .disabled(model.readOnlyMessage != nil)
-                    PermissionOverview(snapshot: model.permissions)
-                    Section("本机数据") {
-                        if let cleaner = model.cleaner { CleanupButton(model: model, cleaner: cleaner) }
-                    }
-                }
-                if let error = model.error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                }
+            if current == .inputMethod {
+                InputMethodSettingsView(controller: model.inputMethodRulesController)
+                    .disabled(model.suppressWrites)
+                    .navigationTitle(current.title)
+            } else {
+                settingsForm(current)
             }
-            .formStyle(.grouped)
-            .navigationTitle(current.title)
         }
         .frame(minWidth: 670, minHeight: 540)
         .onChange(of: section) { model.recordingKey = nil }
+    }
+
+    private func settingsForm(_ current: SettingsSection) -> some View {
+        Form {
+            if let message = model.readOnlyMessage {
+                Label(message, systemImage: "lock.fill")
+            }
+            if let module = current.module {
+                Section {
+                    Toggle("启用" + current.title, isOn: Binding(
+                        get: { model.state.enabled.contains(module) },
+                        set: { model.setModule(module, enabled: $0) }))
+                    .disabled(model.readOnlyMessage != nil)
+                    .accessibilityHint("控制此模块及其快捷键")
+                    LabeledContent("配置", value: "暂未提供")
+                }
+            } else {
+                Section("全局快捷键") {
+                    ForEach(HotkeyAction.allCases, id: \.self) { action in
+                        if let combo = model.state.hotkeys[action] {
+                            let listening = model.recordingKey == action
+                            LabeledContent(action.title) {
+                                Button(listening ? "请按组合键" : combo.enabled ? combo.display : "录制快捷键") {
+                                    model.error = nil
+                                    model.recordingKey = listening ? nil : action
+                                }
+                                .accessibilityLabel(action.title + (listening ? "，请按组合键，Esc 取消" : "，录制快捷键"))
+                                .accessibilityValue(combo.enabled ? combo.display : "已关闭")
+                                .accessibilityHint("按下组合键进行录制，按 Esc 取消")
+                                Button("清除") {
+                                    var disabled = combo
+                                    disabled.enabled = false
+                                    model.bind(action, to: disabled)
+                                }
+                                .disabled(!combo.enabled)
+                                .accessibilityLabel("清除" + action.title + "快捷键")
+                            }
+                        }
+                    }
+                }
+                .disabled(model.readOnlyMessage != nil)
+                PermissionOverview(snapshot: model.permissions)
+                Section("本机数据") {
+                    if let cleaner = model.cleaner { CleanupButton(model: model, cleaner: cleaner) }
+                }
+            }
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(current.title)
     }
 }
 
