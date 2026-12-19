@@ -1,7 +1,5 @@
 import SwiftUI
-import AVFoundation
 import Carbon
-import UserNotifications
 import MacPowerToysCore
 
 @MainActor
@@ -44,6 +42,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { nil }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        Task { await model.refreshPermissions() }
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let model = self?.model, let action = model.recordingKey else { return event }
@@ -100,11 +99,16 @@ struct SettingsRootView: View {
         } detail: {
             let current = section ?? .general
             Form {
+                if let message = model.readOnlyMessage {
+                    Label(message, systemImage: "lock.fill")
+                }
                 if let module = current.module {
                     Section {
                         Toggle("启用" + current.title, isOn: Binding(
                             get: { model.state.enabled.contains(module) },
                             set: { model.setModule(module, enabled: $0) }))
+                        .disabled(model.readOnlyMessage != nil)
+                        .accessibilityHint("控制此模块及其快捷键")
                         LabeledContent("配置", value: "暂未提供")
                     }
                 } else {
@@ -119,6 +123,7 @@ struct SettingsRootView: View {
                                     }
                                     .accessibilityLabel(action.title + (listening ? "，请按组合键，Esc 取消" : "，录制快捷键"))
                                     .accessibilityValue(combo.enabled ? combo.display : "已关闭")
+                                    .accessibilityHint("按下组合键进行录制，按 Esc 取消")
                                     Button("清除") {
                                         var disabled = combo
                                         disabled.enabled = false
@@ -130,9 +135,10 @@ struct SettingsRootView: View {
                             }
                         }
                     }
-                    PermissionOverview()
+                    .disabled(model.readOnlyMessage != nil)
+                    PermissionOverview(snapshot: model.permissions)
                     Section("本机数据") {
-                        Button("清理本机数据…") {}.disabled(true)
+                        if let cleaner = model.cleaner { CleanupButton(model: model, cleaner: cleaner) }
                     }
                 }
                 if let error = model.error {
@@ -148,37 +154,104 @@ struct SettingsRootView: View {
 }
 
 private struct PermissionOverview: View {
-    @State private var notifications = "待查询"
-    @State private var microphone = "待查询"
-    @State private var accessibility = false
-    @State private var screen = false
-    @State private var revision = 0
+    let snapshot: PermissionSnapshot?
+
+    private func description(_ kind: PermissionKind) -> String {
+        switch snapshot?[kind] {
+        case .granted: "已允许"
+        case .denied: "未授权"
+        case .restricted: "受限制"
+        case .notDetermined: "未请求"
+        case .unavailable(let reason): reason
+        case nil: "待查询"
+        }
+    }
 
     var body: some View {
         Section("系统权限") {
-            LabeledContent("辅助功能", value: accessibility ? "已允许" : "未授权")
-            LabeledContent("屏幕录制", value: screen ? "已允许" : "未授权")
-            LabeledContent("麦克风", value: microphone)
-            LabeledContent("通知", value: notifications)
+            LabeledContent("辅助功能", value: description(.accessibility))
+            LabeledContent("屏幕录制", value: description(.screenRecording))
+            LabeledContent("麦克风", value: description(.microphone))
+            LabeledContent("通知", value: description(.notifications))
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            revision += 1
+    }
+}
+
+private struct CleanupButton: View {
+    let model: ShellModel
+    let cleaner: LocalDataCleaner
+    @State private var presented = false
+
+    var body: some View {
+        Button("清理本机数据…") { presented = true }
+            .accessibilityHint("选择数据并查看影响，确认后才会清理")
+            .sheet(isPresented: $presented) { CleanupSheet(model: model, cleaner: cleaner) }
+    }
+}
+
+private struct CleanupSheet: View {
+    let model: ShellModel
+    let cleaner: LocalDataCleaner
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<CleanupTarget> = []
+    @State private var plan: CleanupPlan?
+    @State private var confirming = false
+    @State private var failures: [String] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("清理本机数据").font(.headline)
+            ForEach(CleanupTarget.allCases, id: \.self) { target in
+                Toggle(target.rawValue, isOn: Binding(
+                    get: { selected.contains(target) },
+                    set: { if $0 { selected.insert(target) } else { selected.remove(target) } }
+                ))
+                .accessibilityHint("选中后将在确认时移除此项")
+                if let plan {
+                    Text(plan.path(target).path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+            if let plan, plan.selected == selected {
+                ForEach(plan.impacts, id: \.self) { Text($0) }
+            }
+            ForEach(failures, id: \.self) { Label($0, systemImage: "exclamationmark.triangle") }
+            HStack {
+                Spacer()
+                Button(model.suppressWrites ? "退出应用" : "取消") {
+                    if model.suppressWrites { NSApp.terminate(nil) } else { dismiss() }
+                }.keyboardShortcut(.cancelAction)
+                Button("清理所选数据…", role: .destructive) { confirming = true }
+                    .disabled(selected.isEmpty || plan?.selected != selected)
+            }
         }
-        .task(id: revision) {
-            accessibility = AXIsProcessTrusted()
-            screen = CGPreflightScreenCaptureAccess()
-            microphone = switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: "已允许"
-            case .notDetermined: "未请求"
-            default: "未授权"
+        .padding(24).frame(width: 540)
+        .disabled(model.cleaning)
+        .interactiveDismissDisabled(model.cleaning || model.suppressWrites)
+        .task(id: selected) {
+            let selection = selected
+            do {
+                let preview = try await cleaner.plan(selection)
+                guard !Task.isCancelled else { return }
+                plan = preview
+                failures = []
+            } catch {
+                guard !Task.isCancelled else { return }
+                plan = nil
+                failures = ["无法核实凭证数量，请解锁钥匙串后重试。"]
             }
-            guard Bundle.main.bundleIdentifier == AppIdentity.bundleIdentifier else { return }
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            notifications = switch settings.authorizationStatus {
-            case .authorized, .provisional: "已允许"
-            case .notDetermined: "未请求"
-            default: "未授权"
+        }
+        .alert("永久清理所选数据？", isPresented: $confirming) {
+            Button("取消", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("确认清理", role: .destructive) {
+                guard let plan, plan.selected == selected else { return }
+                Task {
+                    failures = await model.clean(plan)
+                    guard failures.isEmpty else { return }
+                    if model.suppressWrites { NSApp.terminate(nil) } else { dismiss() }
+                }
             }
+        } message: {
+            Text("此操作无法撤销。")
         }
     }
 }

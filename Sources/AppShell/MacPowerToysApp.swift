@@ -6,6 +6,9 @@ import MacPowerToysCore
 final class MacPowerToysApp: NSObject, NSApplicationDelegate {
     private var status: StatusBarController?
 
+    private var startup: Task<ShellModel, Never>?
+    private var terminating = false
+
     static func main() {
         if CommandLine.arguments.contains("--self-check") {
             let process = ProcessInfo.processInfo
@@ -48,7 +51,35 @@ final class MacPowerToysApp: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: edit.title, action: nil, keyEquivalent: "").submenu = edit
         NSApp.mainMenu = menu
         let keys = CarbonHotkeyManager()
-        status = StatusBarController(model: ShellModel(state: AppShellState(), manager: keys), keys: keys)
+        startup = Task {
+            let store = SettingsStore(credentials: KeychainCredentialStore())
+            let model = await ShellModel.launch(store: store, manager: keys)
+            if !terminating { status = StatusBarController(model: model, keys: keys) }
+            return model
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let startup else { return .terminateNow }
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        let start = ContinuousClock.now
+        var replied = false
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard !replied else { return }
+            replied = true
+            AppLogger(.lifecycle, .shutdown, .timeout, since: start).record()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        Task {
+            await startup.value.terminate()
+            guard !replied else { return }
+            replied = true
+            timeout.cancel()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

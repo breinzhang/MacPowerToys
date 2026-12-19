@@ -21,6 +21,7 @@ final class StatusBarController: NSObject {
         super.init()
         primary.button?.image = BrandImages.mark
         primary.button?.setAccessibilityLabel("MacPowerToys")
+        primary.button?.setAccessibilityHelp("打开主菜单")
         primary.button?.target = self
         primary.button?.action = #selector(mainClicked)
         model.onChange = { [weak self] menu in self?.update(menu) }
@@ -39,6 +40,7 @@ final class StatusBarController: NSObject {
                 let button = timeItem?.button
                 button?.target = self
                 button?.action = #selector(timerClicked)
+                button?.setAccessibilityHelp("打开番茄钟")
                 button?.image = BrandImages.tomato
                 button?.imagePosition = .imageLeading
                 button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
@@ -52,7 +54,27 @@ final class StatusBarController: NSObject {
         if destination == .timer && !menu.pomodoroEnabled { dismiss() }
     }
 
-    @objc private func mainClicked() { toggle(.main) }
+    @objc private func mainClicked() {
+        guard NSApp.currentEvent?.type == .keyDown else { toggle(.main); return }
+        dismiss()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            return item
+        }
+        if model.state.menu.monitorEnabled { _ = add("查看进程", #selector(showProcesses)) }
+        if model.state.menu.pomodoroEnabled { _ = add("番茄钟", #selector(timerClicked)) }
+        add("独立录音", #selector(showRecording)).isEnabled = model.state.enabled.contains(.recording)
+        _ = add("设置", #selector(showSettings))
+        _ = add("退出", #selector(quit))
+        menu.popUp(positioning: nil, at: .zero, in: primary.button)
+    }
+
+    @objc private func showProcesses() { toggle(.processes) }
+    @objc private func showRecording() { toggle(.recording) }
+    @objc private func quit() { NSApp.terminate(nil) }
     @objc private func timerClicked() { toggle(.timer) }
 
     private func toggle(_ next: Destination) {
@@ -90,7 +112,7 @@ final class StatusBarController: NSObject {
         }) { monitors.append(token) }
     }
 
-    private func showSettings() {
+    @objc private func showSettings() {
         dismiss()
         if let window = settings.window { dock.present(window) }
     }
