@@ -14,6 +14,10 @@ public struct InputMethodSettingsView: View {
         _controller = State(initialValue: InputMethodRulesController(store: store))
     }
 
+    public init(controller: InputMethodRulesController) {
+        _controller = State(initialValue: controller)
+    }
+
     public var body: some View {
         Form {
             Section {
@@ -47,7 +51,10 @@ public struct InputMethodSettingsView: View {
         }
         .task(id: reloadGeneration) {
             catalog.enumerate()
-            do { try await controller.reload() } catch { failure = errorMessage(error) }
+            do {
+                try await controller.reload()
+                failure = nil
+            } catch { failure = errorMessage(error) }
         }
         .sheet(isPresented: $adding) {
             AddRuleView(controller: controller, catalog: catalog) { query = "" }

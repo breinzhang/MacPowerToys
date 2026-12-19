@@ -70,6 +70,21 @@ public final class TISInputSourceCatalog: NSObject {
         return sources
     }
 
+    static func key(_ source: TISInputSource) -> InputSourceKey? {
+        func string(_ property: CFString) -> String? {
+            guard let pointer = TISGetInputSourceProperty(source, property) else { return nil }
+            return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+        }
+        guard let id = string(kTISPropertyInputSourceID), !id.isEmpty else { return nil }
+        return InputSourceKey(sourceID: id, modeID: string(kTISPropertyInputModeID))
+    }
+
+    func containsInstalled(_ key: InputSourceKey) -> Bool {
+        let filter = [kTISPropertyInputSourceID as String: key.sourceID] as CFDictionary
+        let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
+        return list?.contains { Self.key($0) == key } == true
+    }
+
     private static func describe(_ source: TISInputSource) -> InputSourceDescriptor? {
         func property(_ key: CFString) -> AnyObject? {
             guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
@@ -78,14 +93,14 @@ public final class TISInputSourceCatalog: NSObject {
         guard property(kTISPropertyInputSourceCategory) as? String == kTISCategoryKeyboardInputSource as String,
               property(kTISPropertyInputSourceIsEnabled) as? Bool == true,
               property(kTISPropertyInputSourceIsSelectCapable) as? Bool == true,
-              let sourceID = property(kTISPropertyInputSourceID) as? String, !sourceID.isEmpty,
+              let key = key(source),
               let type = property(kTISPropertyInputSourceType) as? String else { return nil }
-        let modeID = property(kTISPropertyInputModeID) as? String
+        let modeID = key.modeID
         let isMode = type == kTISTypeKeyboardInputMode as String
         guard !isMode || modeID?.isEmpty == false else { return nil }
         return InputSourceDescriptor(
-            id: InputSourceKey(sourceID: sourceID, modeID: modeID),
-            localizedName: property(kTISPropertyLocalizedName) as? String ?? sourceID,
+            id: key,
+            localizedName: property(kTISPropertyLocalizedName) as? String ?? key.sourceID,
             isKeyboardLayout: type == kTISTypeKeyboardLayout as String, isInputMode: isMode
         )
     }
