@@ -26,7 +26,18 @@ public struct PomodoroPreferencesRecord: Codable, Sendable, Equatable {
     public var longBreakMinutes = 15
     public var longBreakInterval = 4
     public var notificationsEnabled = false
+    public var showCountdown = true
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        focusMinutes = try values.decode(Int.self, forKey: .focusMinutes)
+        shortBreakMinutes = try values.decode(Int.self, forKey: .shortBreakMinutes)
+        longBreakMinutes = try values.decode(Int.self, forKey: .longBreakMinutes)
+        longBreakInterval = try values.decode(Int.self, forKey: .longBreakInterval)
+        notificationsEnabled = try values.decode(Bool.self, forKey: .notificationsEnabled)
+        showCountdown = try values.decodeIfPresent(Bool.self, forKey: .showCountdown) ?? true
+    }
 }
 
 public struct TranslationPreferencesRecord: Codable, Sendable, Equatable {

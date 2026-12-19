@@ -39,7 +39,7 @@ struct LocalDataCleanerTests {
         let timer = plan.path(.pomodoro)
         let backups = plan.path(.backups)
         try files.createDirectory(at: backups, withIntermediateDirectories: false)
-        let copy = backups.appending(path: "pomodoro-state.json")
+        let copy = backups.appending(path: "pomodoro.json")
         try Data([42]).write(to: copy)
         try Data([1]).write(to: timer)
         #expect(plan.impacts.contains { $0.contains("旧进度") && $0.contains("保持不变") })

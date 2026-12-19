@@ -1,12 +1,14 @@
 import SwiftUI
-import Charts
+import MacPowerToysMonitor
 import MacPowerToysCore
 
 final class NonActivatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { interactive }
+    private let interactive: Bool
     override var canBecomeMain: Bool { false }
 
-    init() {
+    init(interactive: Bool = false) {
+        self.interactive = interactive
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isOpaque = false
@@ -17,30 +19,31 @@ final class NonActivatingPanel: NSPanel {
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     }
 
-    func present(_ view: some View, under button: NSStatusBarButton) {
-        let content = view.padding(16)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+    func present(_ view: some View, under button: NSStatusBarButton, bottomCenter: Bool = false) {
+        let content = view
             .fixedSize()
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self, weak button] size in
                 guard let self, let button, self.isVisible else { return }
-                self.resize(to: size, under: button)
+                self.resize(to: size, under: button, bottomCenter: bottomCenter)
             }
         let host = NSHostingView(rootView: content)
         host.sizingOptions = [.intrinsicContentSize]
         contentView = host
-        resize(to: host.fittingSize, under: button)
+        if interactive { initialFirstResponder = host }
+        resize(to: host.fittingSize, under: button, bottomCenter: bottomCenter)
         orderFrontRegardless()
     }
 
-    private func resize(to size: NSSize, under button: NSStatusBarButton) {
+    private func resize(to size: NSSize, under button: NSStatusBarButton, bottomCenter: Bool) {
         guard let window = button.window, let screen = window.screen ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let width = min(bounds.width, size.width)
         let height = min(bounds.height, size.height)
-        let x = max(bounds.minX, min(anchor.midX - width / 2, bounds.maxX - width))
+        let center = bottomCenter ? bounds.midX : anchor.midX
+        let x = max(bounds.minX, min(center - width / 2, bounds.maxX - width))
         let top = anchor.minY > bounds.midY ? min(anchor.minY, bounds.maxY) : bounds.maxY
-        let y = max(bounds.minY, top - height - 4)
+        let y = bottomCenter ? min(bounds.minY + 32, bounds.maxY - height) : max(bounds.minY, top - height - 4)
         let target = NSRect(x: x, y: y, width: width, height: height)
         if frame != target { setFrame(target, display: true) }
     }
@@ -79,38 +82,7 @@ struct MainMenuPanelView: View {
             }
             Divider()
             if menu.monitorEnabled {
-                HStack {
-                    ForEach(Metric.allCases, id: \.self) { metric in
-                        let samples = menu.trends[metric] ?? []
-                        VStack(alignment: .leading) {
-                            Text(metric.rawValue).font(.headline)
-                            Text(samples.last.map { String(format: "%.1f%%", $0) } ?? "暂无数据")
-                                .foregroundStyle(.secondary)
-                            Chart(Array(samples.suffix(60).enumerated()), id: \.offset) { sample in
-                                LineMark(x: .value("秒", sample.offset), y: .value("占用率", sample.element))
-                            }
-                            .chartXAxis(.hidden).chartYAxis(.hidden)
-                            .chartXScale(domain: 0...59).chartYScale(domain: 0...100)
-                            .frame(height: 36)
-                            .accessibilityLabel(metric.rawValue + " 最近 60 秒趋势")
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                Text("最近 60 秒").font(.caption).foregroundStyle(.secondary)
-                Divider()
-                HStack {
-                    Text("CPU 占用前十").font(.headline)
-                    Spacer()
-                    Button("查看进程", action: processes).accessibilityHint("打开进程列表")
-                }
-                if menu.processes.isEmpty {
-                    ContentUnavailableView("暂无进程数据", systemImage: "waveform.path.ecg")
-                        .frame(height: 132)
-                }
-                ForEach(menu.processes) { process in
-                    LabeledContent(process.name, value: String(format: "%.1f%%", process.cpu))
-                        .lineLimit(1).monospacedDigit()
-                }
+                MonitorSummaryView(model: model.monitorModel, openWindow: processes)
             } else {
                 ContentUnavailableView("系统监控已关闭", systemImage: "gauge.with.dots.needle.0percent")
                     .frame(height: 132)
@@ -125,19 +97,8 @@ struct MainMenuPanelView: View {
             }
         }
         .frame(width: 364)
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
         .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-struct TimerPreview: View {
-    let model: ShellModel
-
-    var body: some View {
-        VStack {
-            Label("番茄钟预览", systemImage: "timer").font(.headline)
-            Text((model.state.remainingSeconds ?? 1500).timerText).font(.largeTitle.monospacedDigit())
-            Toggle("预览计时显示", isOn: Binding(get: { model.state.remainingSeconds != nil },
-                                           set: { model.preview($0) }))
-        }.frame(width: 300, height: 140)
     }
 }

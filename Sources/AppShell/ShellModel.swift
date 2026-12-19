@@ -2,8 +2,32 @@ import SwiftUI
 import UserNotifications
 import MacPowerToysCore
 import MacPowerToysInputMethod
+import MacPowerToysMonitor
+import MacPowerToysPomodoro
+import MacPowerToysRecording
+import Synchronization
+
+// PomodoroModel accepts UserDefaults. Keep its switch in memory with settings.json as the sole persistent store.
+private final class CountdownDefaults: UserDefaults {
+    private let flag: Mutex<Bool>
+
+    init(visible: Bool) {
+        flag = Mutex(visible)
+        super.init(suiteName: nil)!
+    }
+
+    override func object(forKey key: String) -> Any? { flag.withLock { $0 } }
+    override func set(_ value: Bool, forKey key: String) { flag.withLock { $0 = value } }
+}
 
 private extension SettingsStore {
+    func updatePreferences(_ edit: @Sendable (inout AppSettingsDocument) -> Void) throws -> AppSettingsDocument {
+        guard case .loaded(var document) = load() else { throw SettingsError.readOnly }
+        edit(&document)
+        try save(document)
+        return document
+    }
+
     func saveShellChange(module: ModuleID?, state: AppShellState) throws {
         var document: AppSettingsDocument
         switch load() {
@@ -51,7 +75,22 @@ final class ShellModel {
     private let permissionsAdapter = SystemPermissionsAdapter()
     let lifecycle: LifecycleCoordinator
     private(set) var observer: SystemLifecycleObserver?
-    private let store: SettingsStore
+    let settingsStore: SettingsStore
+    let credentialStore = KeychainCredentialStore()
+    let monitorModel: MonitorModel
+    private(set) var pomodoroModel: PomodoroModel?
+    private(set) var document = AppSettingsDocument()
+    var section: SettingsSection? = .general
+    var openRecordingSettings: (() -> Void)?
+    @ObservationIgnored lazy var recordingController = RecordingController(
+        lifecycle: lifecycle, credentials: credentialStore,
+        settings: { [weak self] in self?.document ?? AppSettingsDocument() },
+        openSettings: { [weak self] in self?.openRecordingSettings?() })
+    @ObservationIgnored private var timerUpdates: Task<Void, Never>?
+    @ObservationIgnored private var settingsEvents: DispatchSourceFileSystemObject?
+    private var savedCountdown = true
+    @ObservationIgnored private var openingTimer: Task<Void, Never>?
+    private(set) var shutdownFailure: String?
     @ObservationIgnored private var subscription: Task<Void, Never>?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var cleanup: Task<[String], Never>?
@@ -80,6 +119,12 @@ final class ShellModel {
         }
         let model = ShellModel(state: state, manager: manager, store: store)
         model.readOnlyMessage = message
+        if let document {
+            model.document = document
+            model.watchSettings()
+            await model.openPomodoro()
+            if state.enabled.contains(.recording) { await model.recordingController.discoverRecovery() }
+        }
         model.cleaner = LocalDataCleaner(store: store) {
             guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return }
             let center = UNUserNotificationCenter.current()
@@ -179,7 +224,14 @@ final class ShellModel {
         }
         let task = Task { [pending, lifecycle] in
             await pending?.value
+            await openingTimer?.value
             if plan.selected.contains(.settings) { await lifecycle.enterSuspension(.terminating) }
+            if plan.selected.contains(.pomodoro) {
+                timerUpdates?.cancel()
+                _ = await pomodoroModel?.session.shutdown()
+                pomodoroModel = nil
+                state.remainingSeconds = nil
+            }
             return await cleaner.execute(plan, confirmed: true)
         }
         cleanup = task
@@ -196,13 +248,28 @@ final class ShellModel {
         if inputSubscription != nil { enqueueInputMethodSync(requested: nil) }
         await drainSettingsChanges()
         _ = await cleanup?.value
+        await openingTimer?.value
+        settingsEvents?.cancel()
+        timerUpdates?.cancel()
+        if let pomodoroModel {
+            if savedCountdown != pomodoroModel.showCountdown && readOnlyMessage == nil {
+                await saveCountdown(pomodoroModel.showCountdown)
+            }
+            if !(await pomodoroModel.session.shutdown()) {
+                shutdownFailure = "番茄钟进度保存失败，重启后可能回退到最近存档。"
+            }
+        }
+        await recordingController.stop(interrupted: true)
     }
 
     private func persist(module: ModuleID? = nil) {
         guard readOnlyMessage == nil, !suppressWrites else { return }
-        pending = Task { [weak self, pending, lifecycle, state, store] in
+        pending = Task { [weak self, pending, lifecycle, state, store = settingsStore] in
             await pending?.value
             if let module { await lifecycle.setModuleEnabled(module, enabled: state.enabled.contains(module)) }
+            if module == .recording, state.enabled.contains(.recording) {
+                await self?.recordingController.discoverRecovery()
+            }
             let start = ContinuousClock.now
             do { try await store.saveShellChange(module: module, state: state) }
             catch {
@@ -213,16 +280,19 @@ final class ShellModel {
     }
 
     isolated deinit {
+        settingsEvents?.cancel()
+        timerUpdates?.cancel()
         subscription?.cancel()
         stopInputMethod()
     }
 
     init(state: AppShellState, manager: any HotkeyRegistering, store: SettingsStore) {
-        self.store = store
+        self.settingsStore = store
         inputMethodRulesController = InputMethodRulesController(store: store)
         self.state = state
         self.manager = manager
         lifecycle = LifecycleCoordinator(enabled: state.enabled)
+        monitorModel = MonitorModel(lifecycle: lifecycle)
         switchingService = InputMethodSwitchingService(controller: inputMethodRulesController, lifecycle: lifecycle)
         for action in HotkeyAction.allCases where state.enabled.contains(action.module) {
             do {
@@ -233,8 +303,93 @@ final class ShellModel {
         }
     }
 
-    func preview(_ visible: Bool) {
-        state.remainingSeconds = visible ? 1500 : nil
+    func openPomodoro() async {
+        if let openingTimer { return await openingTimer.value }
+        guard pomodoroModel == nil, !cleaning, !suppressWrites, readOnlyMessage == nil else { return }
+        let task = Task { await attachTimer() }
+        openingTimer = task
+        await task.value
+        openingTimer = nil
+    }
+
+    private func attachTimer() async {
+        let preferences = document.pomodoroPreferences
+        let session = await PomodoroSession.open(lifecycle: lifecycle, preferences: preferences,
+                                                 directory: settingsStore.fileURL.deletingLastPathComponent())
+        let defaults = CountdownDefaults(visible: preferences.showCountdown)
+        let timer = await PomodoroModel(session: session, defaults: defaults)
+        pomodoroModel = timer
+        savedCountdown = timer.showCountdown
+        state.remainingSeconds = timer.menuSeconds
+        timerUpdates = Task { [weak self] in
+            for await (seconds, countdown) in Observations({ (timer.menuSeconds, timer.showCountdown) }) {
+                guard let self, !Task.isCancelled else { return }
+                if state.remainingSeconds != seconds { state.remainingSeconds = seconds }
+                if savedCountdown != countdown && !suppressWrites { await saveCountdown(countdown) }
+            }
+        }
+    }
+
+    private func saveCountdown(_ flag: Bool) async {
+        do {
+            _ = try await settingsStore.updatePreferences { $0.pomodoroPreferences.showCountdown = flag }
+            savedCountdown = flag
+            document.pomodoroPreferences.showCountdown = flag
+        } catch { self.error = "倒计时显示设置保存失败。" }
+    }
+
+    func savePomodoro(_ record: PomodoroPreferencesRecord) async throws {
+        guard !suppressWrites, !cleaning else { throw SettingsError.readOnly }
+        let updated = try await settingsStore.updatePreferences {
+            let countdown = $0.pomodoroPreferences.showCountdown
+            $0.pomodoroPreferences = record
+            $0.pomodoroPreferences.showCountdown = countdown
+        }
+        document.pomodoroPreferences = updated.pomodoroPreferences
+    }
+
+    func saveRecording(_ preferences: RecordingPreferencesRecord) {
+        guard !suppressWrites, !cleaning, readOnlyMessage == nil else { return }
+        document.recordingPreferences = preferences
+        pending = Task { [weak self, pending, settingsStore, lifecycle] in
+            await pending?.value
+            _ = await lifecycle.bumpConfigRevision(for: .recording)
+            do {
+                _ = try await settingsStore.updatePreferences { $0.recordingPreferences = preferences }
+            } catch {
+                self?.error = "录音设置保存失败。"
+                await self?.refreshRecordingSettings()
+            }
+        }
+    }
+
+    // RecordingController reads synchronously. Track atomic replacements made by the AI settings views.
+    private func watchSettings() {
+        let fd = open(settingsStore.fileURL.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let events = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        events.setCancelHandler { close(fd) }
+        events.setEventHandler { [weak self] in
+            Task { @MainActor in await self?.refreshRecordingSettings() }
+        }
+        settingsEvents = events
+        events.resume()
+    }
+
+    func refreshRecordingSettings() async {
+        guard !suppressWrites, case .loaded(let latest) = await settingsStore.load() else { return }
+        let changed = [AIServiceRole.recordingASR, .recordingPolish].contains {
+            latest.aiServices[$0] != document.aiServices[$0]
+        }
+        document = latest
+        if changed { _ = await lifecycle.bumpConfigRevision(for: .recording) }
+    }
+
+    func toggleRecording() async {
+        guard state.enabled.contains(.recording), !suppressWrites else { return }
+        await drainSettingsChanges()
+        await refreshRecordingSettings()
+        await recordingController.toggle()
     }
 
     func setModule(_ module: ModuleID, enabled: Bool) {

@@ -48,13 +48,13 @@ private func temporaryDirectory() -> URL {
     """.utf8)
     try old.write(to: store.fileURL)
     let snapshot = Data("{}".utf8)
-    try snapshot.write(to: root.appending(path: "pomodoro-state.json"))
+    try snapshot.write(to: root.appending(path: "pomodoro.json"))
     guard case .migrated(let document, let backup) = await store.load() else { Issue.record("迁移失败"); return }
     let backedUp = try String(contentsOf: backup.appending(path: "settings.json"), encoding: .utf8)
     let sanitized = !backedUp.contains(marker) && !backedUp.contains("apiKey")
     #expect(sanitized)
     #expect(backedUp.contains("localID"))
-    #expect(try Data(contentsOf: backup.appending(path: "pomodoro-state.json")) == snapshot)
+    #expect(try Data(contentsOf: backup.appending(path: "pomodoro.json")) == snapshot)
     #expect(document.pomodoroPreferences.focusMinutes == 44)
     #expect(document.modules[.monitor] == false)
     for role in AIServiceRole.allCases {
@@ -109,4 +109,16 @@ func protectsOriginal(raw: String) async throws {
     #expect(updated.credentialVersion == 0)
     #expect(!updated.hasStoredCredential)
     #expect(!updated.canActivate)
+}
+
+@Test func legacyV3CountdownDefaultsToVisible() throws {
+    let data = try JSONEncoder().encode(AppSettingsDocument())
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var preferences = try #require(json["pomodoroPreferences"] as? [String: Any])
+    preferences.removeValue(forKey: "showCountdown")
+    json["pomodoroPreferences"] = preferences
+    let legacy = try JSONSerialization.data(withJSONObject: json)
+    let document = try JSONDecoder().decode(AppSettingsDocument.self, from: legacy)
+    try document.validate()
+    #expect(document.pomodoroPreferences.showCountdown)
 }

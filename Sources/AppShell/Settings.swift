@@ -1,5 +1,9 @@
 import SwiftUI
 import Carbon
+import MacPowerToysMonitor
+import MacPowerToysPomodoro
+import MacPowerToysRecording
+import MacPowerToysTranslation
 import MacPowerToysCore
 import MacPowerToysInputMethod
 
@@ -88,79 +92,108 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 }
 
 struct SettingsRootView: View {
-    let model: ShellModel
-    @State private var section: SettingsSection? = .general
+    @Bindable var model: ShellModel
+    @State private var showingRecordingAI = false
 
     var body: some View {
         NavigationSplitView {
-            List(SettingsSection.allCases, id: \.self, selection: $section) { item in
+            List(SettingsSection.allCases, id: \.self, selection: $model.section) { item in
                 Text(item.title).tag(item)
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170)
         } detail: {
-            let current = section ?? .general
-            if current == .inputMethod {
-                InputMethodSettingsView(controller: model.inputMethodRulesController)
-                    .disabled(model.suppressWrites || model.readOnlyMessage != nil)
-                    .navigationTitle(current.title)
-            } else {
-                settingsForm(current)
+            let current = model.section ?? .general
+            VStack(alignment: .leading, spacing: 0) {
+                if let module = current.module, module != .inputMethod {
+                    Toggle("启用" + current.title, isOn: Binding(
+                        get: { model.state.enabled.contains(module) },
+                        set: { model.setModule(module, enabled: $0) }))
+                        .toggleStyle(.switch).padding()
+                        .accessibilityHint("控制此模块及其快捷键")
+                }
+                detail(current)
+                if current != .general, let error = model.error ?? model.readOnlyMessage {
+                    Label(error, systemImage: "exclamationmark.triangle").padding()
+                }
             }
+            .disabled(current != .general && (model.suppressWrites || model.readOnlyMessage != nil || model.cleaning))
+            .navigationTitle(current.title)
         }
         .frame(minWidth: 670, minHeight: 540)
-        .onChange(of: section) { model.recordingKey = nil }
+        .onChange(of: model.section) { model.recordingKey = nil }
     }
 
-    private func settingsForm(_ current: SettingsSection) -> some View {
+    @ViewBuilder func detail(_ current: SettingsSection) -> some View {
+        switch current {
+        case .general: general
+        case .inputMethod: InputMethodSettingsView(controller: model.inputMethodRulesController)
+        case .monitor: MonitorSettingsView(model: model.monitorModel)
+        case .translation: TranslationSettingsView(store: model.settingsStore, credentials: model.credentialStore)
+        case .dictation:
+            DualRoleAISettingsView(feature: .dictation, store: model.settingsStore, credentials: model.credentialStore)
+        case .recording:
+            RecordingSettingsView(preferences: Binding(get: { model.document.recordingPreferences },
+                                                       set: model.saveRecording)) {
+                Section("AI 服务配置") {
+                    Button("配置识别与润色…") { showingRecordingAI = true }
+                        .sheet(isPresented: $showingRecordingAI, onDismiss: {
+                            Task { await model.refreshRecordingSettings() }
+                        }) {
+                            VStack {
+                                DualRoleAISettingsView(feature: .recording, store: model.settingsStore,
+                                                       credentials: model.credentialStore)
+                                Button("完成") { showingRecordingAI = false }.keyboardShortcut(.cancelAction)
+                            }.padding().frame(width: 560, height: 560)
+                        }
+                }
+            }
+        case .pomodoro:
+            if let timer = model.pomodoroModel {
+                PomodoroSettingsView(model: timer, save: model.savePomodoro)
+            } else {
+                ProgressView().task { await model.openPomodoro() }
+            }
+        }
+    }
+
+    private var general: some View {
         Form {
             if let message = model.readOnlyMessage {
                 Label(message, systemImage: "lock.fill")
             }
-            if let module = current.module {
-                Section {
-                    Toggle("启用" + current.title, isOn: Binding(
-                        get: { model.state.enabled.contains(module) },
-                        set: { model.setModule(module, enabled: $0) }))
-                    .disabled(model.readOnlyMessage != nil)
-                    .accessibilityHint("控制此模块及其快捷键")
-                    LabeledContent("配置", value: "暂未提供")
-                }
-            } else {
-                Section("全局快捷键") {
-                    ForEach(HotkeyAction.allCases, id: \.self) { action in
-                        if let combo = model.state.hotkeys[action] {
-                            let listening = model.recordingKey == action
-                            LabeledContent(action.title) {
-                                Button(listening ? "请按组合键" : combo.enabled ? combo.display : "录制快捷键") {
-                                    model.error = nil
-                                    model.recordingKey = listening ? nil : action
-                                }
-                                .accessibilityLabel(action.title + (listening ? "，请按组合键，Esc 取消" : "，录制快捷键"))
-                                .accessibilityValue(combo.enabled ? combo.display : "已关闭")
-                                .accessibilityHint("按下组合键进行录制，按 Esc 取消")
-                                Button("清除") {
-                                    var disabled = combo
-                                    disabled.enabled = false
-                                    model.bind(action, to: disabled)
-                                }
-                                .disabled(!combo.enabled)
-                                .accessibilityLabel("清除" + action.title + "快捷键")
+            Section("全局快捷键") {
+                ForEach(HotkeyAction.allCases, id: \.self) { action in
+                    if let combo = model.state.hotkeys[action] {
+                        let listening = model.recordingKey == action
+                        LabeledContent(action.title) {
+                            Button(listening ? "请按组合键" : combo.enabled ? combo.display : "录制快捷键") {
+                                model.error = nil
+                                model.recordingKey = listening ? nil : action
                             }
+                            .accessibilityLabel(action.title + (listening ? "，请按组合键，Esc 取消" : "，录制快捷键"))
+                            .accessibilityValue(combo.enabled ? combo.display : "已关闭")
+                            .accessibilityHint("按下组合键进行录制，按 Esc 取消")
+                            Button("清除") {
+                                var disabled = combo
+                                disabled.enabled = false
+                                model.bind(action, to: disabled)
+                            }
+                            .disabled(!combo.enabled)
+                            .accessibilityLabel("清除" + action.title + "快捷键")
                         }
                     }
                 }
-                .disabled(model.readOnlyMessage != nil)
-                PermissionOverview(snapshot: model.permissions)
-                Section("本机数据") {
-                    if let cleaner = model.cleaner { CleanupButton(model: model, cleaner: cleaner) }
-                }
+            }
+            .disabled(model.readOnlyMessage != nil)
+            PermissionOverview(snapshot: model.permissions)
+            Section("本机数据") {
+                if let cleaner = model.cleaner { CleanupButton(model: model, cleaner: cleaner) }
             }
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle")
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(current.title)
     }
 }
 

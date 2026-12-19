@@ -74,7 +74,7 @@ public actor SettingsStore {
         let directory = backups.appending(path: "v\(version)-to-v3-\(stamp)")
         try files.createDirectory(at: directory, withIntermediateDirectories: false,
                                   attributes: [.posixPermissions: 0o700])
-        let snapshot = root.appending(path: "pomodoro-state.json")
+        let snapshot = root.appending(path: "pomodoro.json")
         if files.fileExists(atPath: snapshot.path) {
             try replace(Data(contentsOf: snapshot), at: directory.appending(path: snapshot.lastPathComponent))
         }
