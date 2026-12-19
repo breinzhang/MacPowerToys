@@ -1,0 +1,8 @@
+/docs/
+.DS_Store
+.build/
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+.swiftpm/xcode/xcuserdata/
