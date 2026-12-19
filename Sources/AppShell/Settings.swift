@@ -101,7 +101,7 @@ struct SettingsRootView: View {
             let current = section ?? .general
             if current == .inputMethod {
                 InputMethodSettingsView(controller: model.inputMethodRulesController)
-                    .disabled(model.suppressWrites)
+                    .disabled(model.suppressWrites || model.readOnlyMessage != nil)
                     .navigationTitle(current.title)
             } else {
                 settingsForm(current)

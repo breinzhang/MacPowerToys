@@ -92,12 +92,12 @@ final class ShellModel {
         } catch {
             model.readOnlyMessage = message ?? "无法读取输入法配置，当前为只读模式。"
         }
-        await model.syncInputMethod(controller.moduleEnabled)
+        await model.enqueueInputMethodSync(requested: nil).value
         model.switchingService.start()
         model.inputSubscription = Task { [weak model] in
-            for await enabled in Observations({ controller.moduleEnabled }) {
+            for await _ in Observations({ controller.moduleEnabled }) {
                 guard !Task.isCancelled else { return }
-                await model?.syncInputMethod(enabled)
+                await model?.enqueueInputMethodSync(requested: nil).value
             }
         }
         let coordinator = model.lifecycle
@@ -114,11 +114,35 @@ final class ShellModel {
         return model
     }
 
-    private func syncInputMethod(_ enabled: Bool) async {
-        guard state.enabled.contains(.inputMethod) != enabled else { return }
-        if enabled { state.enabled.insert(.inputMethod) }
-        else { state.enabled.remove(.inputMethod) }
-        await lifecycle.setModuleEnabled(.inputMethod, enabled: enabled)
+    @discardableResult
+    private func enqueueInputMethodSync(requested: Bool?) -> Task<Void, Never> {
+        let task = Task { [weak self, pending, inputMethodRulesController, lifecycle] in
+            await pending?.value
+            if let requested {
+                do {
+                    try await inputMethodRulesController.setModuleEnabled(requested)
+                } catch {
+                    self?.error = "输入法配置保存失败，请检查目录写入权限。"
+                }
+            }
+            while let self {
+                let enabled = inputMethodRulesController.moduleEnabled
+                switchingService.handleModuleEnabledChanged(enabled)
+                await lifecycle.setModuleEnabled(.inputMethod, enabled: enabled)
+                guard enabled == inputMethodRulesController.moduleEnabled else { continue }
+                if state.enabled.contains(.inputMethod) != enabled {
+                    if enabled { state.enabled.insert(.inputMethod) }
+                    else { state.enabled.remove(.inputMethod) }
+                }
+                return
+            }
+        }
+        pending = task
+        return task
+    }
+
+    func drainSettingsChanges() async {
+        await pending?.value
     }
 
     private func stopInputMethod() {
@@ -149,6 +173,7 @@ final class ShellModel {
         }
         if plan.selected.contains(.settings) {
             inputSubscription?.cancel()
+            enqueueInputMethodSync(requested: nil)
             suppressWrites = true
             readOnlyMessage = "已停止配置写入，请在清理完成后退出应用。"
         }
@@ -168,7 +193,8 @@ final class ShellModel {
         observer?.stop()
         await observer?.drain()
         await lifecycle.enterSuspension(.terminating)
-        await pending?.value
+        if inputSubscription != nil { enqueueInputMethodSync(requested: nil) }
+        await drainSettingsChanges()
         _ = await cleanup?.value
     }
 
@@ -214,15 +240,7 @@ final class ShellModel {
     func setModule(_ module: ModuleID, enabled: Bool) {
         guard readOnlyMessage == nil, !suppressWrites else { return }
         if module == .inputMethod {
-            pending = Task { [weak self, pending, inputMethodRulesController] in
-                await pending?.value
-                do {
-                    try await inputMethodRulesController.setModuleEnabled(enabled)
-                    await self?.syncInputMethod(inputMethodRulesController.moduleEnabled)
-                } catch {
-                    self?.error = "输入法配置保存失败，请检查目录写入权限。"
-                }
-            }
+            enqueueInputMethodSync(requested: enabled)
             return
         }
         let actions = HotkeyAction.allCases.filter { $0.module == module }

@@ -147,3 +147,56 @@ func shellCleanup(_ mode: String) async throws {
     #expect(saved.inputMethodRules == controller.rules)
     #expect(saved.inputMethodRules.first?.enabled == false)
 }
+
+@MainActor @Test func rapidInputMethodChangesDrainInOrder() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = SettingsStore(directory: root)
+    let manager = CarbonHotkeyManager()
+    defer {
+        manager.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules = document.modules.mapValues { _ in false }
+    try await store.save(document)
+    let model = await ShellModel.launch(store: store, manager: manager)
+    model.observer?.stop()
+    await model.observer?.drain()
+    await model.lifecycle.enterSuspension(.sleep)
+    let controller = model.inputMethodRulesController
+
+    func verify(_ expected: Bool) async throws {
+        // 服务没有公开开关读接口，锁屏时也无法用前台切换结果判断。
+        let service = Mirror(reflecting: model.switchingService)
+        let enabled = try #require(service.descendant("_enabled") as? Bool)
+        #expect(enabled == expected)
+        #expect(controller.moduleEnabled == expected)
+        #expect(model.state.enabled.contains(.inputMethod) == expected)
+        #expect(await model.lifecycle.state.enabled.contains(.inputMethod) == expected)
+        guard case .loaded(let saved) = await store.load() else { Issue.record("读取失败"); return }
+        #expect(saved.modules[.inputMethod] == expected)
+    }
+
+    for target in [true, false] {
+        for index in 0..<24 {
+            let enabled = index.isMultiple(of: 2)
+            model.setModule(.inputMethod, enabled: enabled)
+            if index.isMultiple(of: 3) { try await controller.setModuleEnabled(!enabled) }
+        }
+        model.setModule(.inputMethod, enabled: target)
+        await model.drainSettingsChanges()
+        try await verify(target)
+
+        await model.lifecycle.setModuleEnabled(.inputMethod, enabled: !target)
+        model.setModule(.inputMethod, enabled: target)
+        await model.drainSettingsChanges()
+        try await verify(target)
+    }
+
+    for index in 0..<25 { model.setModule(.inputMethod, enabled: index.isMultiple(of: 2)) }
+    await model.terminate()
+    try await verify(true)
+    #expect(controller.onChange == nil)
+    #expect(await model.lifecycle.state.suspensionReasons.contains(.terminating))
+}
