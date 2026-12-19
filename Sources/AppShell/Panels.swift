@@ -18,19 +18,31 @@ final class NonActivatingPanel: NSPanel {
     }
 
     func present(_ view: some View, under button: NSStatusBarButton) {
-        guard let window = button.window, let screen = window.screen else { return }
+        let content = view.padding(16)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .fixedSize()
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self, weak button] size in
+                guard let self, let button, self.isVisible else { return }
+                self.resize(to: size, under: button)
+            }
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = [.intrinsicContentSize]
+        contentView = host
+        resize(to: host.fittingSize, under: button)
+        orderFrontRegardless()
+    }
+
+    private func resize(to size: NSSize, under button: NSStatusBarButton) {
+        guard let window = button.window, let screen = window.screen ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let host = NSHostingView(rootView: view.padding(16).glassEffect(.regular, in: .rect(cornerRadius: 20)))
-        let size = host.fittingSize
-        host.sizingOptions = []
-        contentView = host
         let width = min(bounds.width, size.width)
         let height = min(bounds.height, size.height)
         let x = max(bounds.minX, min(anchor.midX - width / 2, bounds.maxX - width))
-        let y = max(bounds.minY, min(anchor.minY, bounds.maxY) - height - 4)
-        setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
-        orderFrontRegardless()
+        let top = anchor.minY > bounds.midY ? min(anchor.minY, bounds.maxY) : bounds.maxY
+        let y = max(bounds.minY, top - height - 4)
+        let target = NSRect(x: x, y: y, width: width, height: height)
+        if frame != target { setFrame(target, display: true) }
     }
 }
 
@@ -59,7 +71,7 @@ struct MainMenuPanelView: View {
                             Text(seconds.timerText).monospacedDigit()
                         }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.accessoryBarAction)
                     .buttonBorderShape(.capsule)
                     .accessibilityLabel("番茄钟，剩余\(seconds / 60)分\(seconds % 60)秒")
                 }

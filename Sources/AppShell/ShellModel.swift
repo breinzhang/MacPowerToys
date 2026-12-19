@@ -56,7 +56,6 @@ final class ShellModel {
             state.enabled.insert(module)
         } else {
             state.enabled.remove(module)
-            if module == .pomodoro { preview(false) }
         }
         error = nil
     }

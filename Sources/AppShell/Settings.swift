@@ -14,7 +14,7 @@ final class AccessoryDockCoordinator: NSObject {
                 name: NSWindow.willCloseNotification, object: window)
         }
         NSApp.applicationIconImage = BrandImages.dock
-        NSApp.setActivationPolicy(.regular)
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -23,7 +23,7 @@ final class AccessoryDockCoordinator: NSObject {
         guard let window = note.object as? NSWindow else { return }
         NotificationCenter.default.removeObserver(self, name: note.name, object: window)
         windows.remove(ObjectIdentifier(window))
-        if windows.isEmpty { NSApp.setActivationPolicy(.accessory) }
+        if windows.isEmpty, NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
     }
 }
 
@@ -60,15 +60,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 modifiers |= UInt32(value)
                 display += glyph
             }
-            guard modifiers & UInt32(controlKey | optionKey | cmdKey) != 0,
-                  let key = event.charactersIgnoringModifiers?.uppercased(), !key.isEmpty else {
+            guard modifiers & UInt32(controlKey | optionKey | cmdKey) != 0 else {
                 model.error = "请同时按下 Control、Option 或 Command。"
+                return nil
+            }
+            guard let key = event.charactersIgnoringModifiers?.uppercased(),
+                  let first = key.unicodeScalars.first else {
+                model.error = "无法识别按键，请换一个按键。"
                 return nil
             }
             let code = Int(event.keyCode)
             let special = [kVK_Space: "空格", kVK_Return: "↩", kVK_Delete: "⌫", kVK_Tab: "⇥",
                            kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓"]
-            let scalar = Int(key.unicodeScalars.first!.value)
+            let scalar = Int(first.value)
             let name = (0xF704...0xF726).contains(scalar) ? "F\(scalar - 0xF703)" : special[code] ?? key
             model.bind(action, to: KeyCombo(keyCode: UInt32(code), carbonModifiers: modifiers,
                                              display: display + name, enabled: true))

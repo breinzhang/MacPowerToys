@@ -1,3 +1,4 @@
+import Carbon
 import SwiftUI
 import MacPowerToysCore
 
@@ -23,7 +24,6 @@ final class StatusBarController: NSObject {
         primary.button?.target = self
         primary.button?.action = #selector(mainClicked)
         model.onChange = { [weak self] menu in self?.update(menu) }
-        keys.onEscape = { [weak self] in self?.dismiss() }
         keys.onTransition = { [weak self] action, down in
             guard down, let self, let listening = self.model.recordingKey,
                   let combo = self.model.state.hotkeys[action] else { return }
@@ -73,12 +73,17 @@ final class StatusBarController: NSObject {
             panel.present(ContentUnavailableView(next == .processes ? "进程列表暂未接入" : "独立录音暂未接入",
                 systemImage: next == .processes ? "list.bullet" : "mic").frame(width: 300, height: 150), under: anchor)
         }
-        keys.monitorEscape(true)
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let token = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
             self?.dismiss()
         }) { monitors.append(token) }
-        if let token = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+        if let token = NSEvent.addLocalMonitorForEvents(matching: mask.union(.keyDown), handler: { [weak self] event in
+            if event.type == .keyDown {
+                guard let self, self.panel.isVisible, self.model.recordingKey == nil,
+                      event.keyCode == kVK_Escape else { return event }
+                self.dismiss()
+                return nil
+            }
             if let self, event.window !== self.panel, event.window !== self.primary.button?.window,
                event.window !== self.timeItem?.button?.window { self.dismiss() }
             return event
@@ -93,7 +98,6 @@ final class StatusBarController: NSObject {
     private func dismiss() {
         destination = nil
         panel.orderOut(nil)
-        keys.monitorEscape(false)
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
     }
