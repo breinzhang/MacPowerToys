@@ -24,7 +24,7 @@
    buildPhases = (AA0000000000000000000012, AA0000000000000000000013);
    fileSystemSynchronizedGroups = (AA0000000000000000000009);
    name = MacPowerToys;
-   packageProductDependencies = (AA0000000000000000000014);
+   packageProductDependencies = (AA0000000000000000000014, AA0000000000000000000019);
    productReference = AA0000000000000000000010;
    productType = "com.apple.product-type.application";
   };
@@ -34,11 +34,13 @@
   AA0000000000000000000010 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = MacPowerToys.app; sourceTree = BUILT_PRODUCTS_DIR; };
   AA0000000000000000000011 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000015, AA0000000000000000000016); defaultConfigurationName = Release; };
   AA0000000000000000000012 = {isa = PBXSourcesBuildPhase; files = (); };
-  AA0000000000000000000013 = {isa = PBXFrameworksBuildPhase; files = (AA0000000000000000000017); };
+  AA0000000000000000000013 = {isa = PBXFrameworksBuildPhase; files = (AA0000000000000000000017, AA0000000000000000000020); };
   AA0000000000000000000014 = {isa = XCSwiftPackageProductDependency; package = AA0000000000000000000005; productName = MacPowerToysCore; };
+  AA0000000000000000000019 = {isa = XCSwiftPackageProductDependency; package = AA0000000000000000000005; productName = MacPowerToysInputMethod; };
   AA0000000000000000000015 = {isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = AA0000000000000000000018; buildSettings = {}; };
   AA0000000000000000000016 = {isa = XCBuildConfiguration; name = Release; baseConfigurationReference = AA0000000000000000000018; buildSettings = {}; };
   AA0000000000000000000017 = {isa = PBXBuildFile; productRef = AA0000000000000000000014; };
+  AA0000000000000000000020 = {isa = PBXBuildFile; productRef = AA0000000000000000000019; };
   AA0000000000000000000018 = {isa = PBXFileReference; path = App.xcconfig; sourceTree = SOURCE_ROOT; lastKnownFileType = text.xcconfig; };
  };
  rootObject = AA0000000000000000000001;
