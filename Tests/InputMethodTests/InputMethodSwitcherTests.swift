@@ -65,6 +65,49 @@ struct InputMethodSwitcherTests {
         }
     }
 
+    @Test func resumeWithoutEligibleFrontmostMatchesOriginalInstanceOnce() async throws {
+        let eligible = NSWorkspace.shared.runningApplications.filter { AppInstanceIdentity.identify($0) != nil }
+        let app = try #require(eligible.first(where: { $0.isActive }) ?? eligible.first)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = InputMethodRulesController(store: SettingsStore(directory: root))
+        try await controller.setModuleEnabled(true)
+        let center = NotificationCenter()
+        let lifecycle = LifecycleCoordinator()
+        await lifecycle.markVerifiedActive()
+        let service = InputMethodSwitchingService(controller: controller, lifecycle: lifecycle, notificationCenter: center)
+        service.start()
+        defer { service.stop() }
+        try await Task.sleep(for: .milliseconds(30))
+
+        func post() {
+            center.post(name: NSWorkspace.didActivateApplicationNotification, object: nil,
+                        userInfo: [NSWorkspace.applicationUserInfoKey: app])
+        }
+        post()
+        service.handleRulesChanged()
+        post()
+        #expect(service.latestOutcome == .skippedSameInstance)
+
+        try await controller.setModuleEnabled(false)
+        try await controller.setModuleEnabled(true)
+        service.resume(frontmost: nil)
+        let before = service.recentDiagnostics.counts
+        post()
+        post()
+        #expect(service.recentDiagnostics.counts[.skippedSameInstance] == before[.skippedSameInstance, default: 0] + 1)
+        service.handleRulesChanged()
+        #expect(service.recentDiagnostics.counts[.superseded] == before[.superseded, default: 0] + 1)
+
+        service.resume(frontmost: nil)
+        post()
+        try await Task.sleep(for: .milliseconds(180))
+        let stillFrontmost = AppInstanceIdentity.identify(app) == AppInstanceIdentity.frontmost
+        #expect(service.latestOutcome == (stillFrontmost ? .skippedNoRule : .superseded))
+        post()
+        #expect(service.latestOutcome == .skippedSameInstance)
+    }
+
     @Test func coalescesUnconfiguredAndDuplicateActivations() async throws {
         let session = try Session()
         defer { session.close() }

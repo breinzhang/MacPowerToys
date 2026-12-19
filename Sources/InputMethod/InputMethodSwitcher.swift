@@ -35,6 +35,7 @@ struct ActivationSequence {
         return true
     }
 
+    mutating func clearLast() { last = nil }
     mutating func invalidate() { revision += 1 }
 }
 
@@ -156,6 +157,7 @@ public final class InputMethodSwitchingService: NSObject {
         center.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         active = false
+        events.clearLast()
         invalidate(.skippedSuspendedOrDisabled)
     }
 
@@ -169,12 +171,18 @@ public final class InputMethodSwitchingService: NSObject {
         }
         guard active != available else { return }
         active = available
-        if active { handleSystemWake() } else { invalidate(.skippedSuspendedOrDisabled) }
+        if active {
+            handleSystemWake()
+        } else {
+            events.clearLast()
+            invalidate(.skippedSuspendedOrDisabled)
+        }
     }
 
     public func handleModuleEnabledChanged(_ value: Bool) {
         guard enabled != value else { return }
         enabled = value
+        if !enabled { events.clearLast() }
         invalidate(.skippedSuspendedOrDisabled)
         if enabled { handleSystemWake() }
     }
@@ -182,8 +190,13 @@ public final class InputMethodSwitchingService: NSObject {
     public func handleRulesChanged() { invalidate(.superseded) }
 
     public func handleSystemWake() {
+        resume(frontmost: AppInstanceIdentity.frontmost)
+    }
+
+    func resume(frontmost: AppInstanceIdentity?) {
         guard active && enabled else { return }
-        guard let front = AppInstanceIdentity.frontmost else {
+        guard let front = frontmost else {
+            events.clearLast()
             cancel(.superseded)
             return
         }
@@ -234,7 +247,9 @@ public final class InputMethodSwitchingService: NSObject {
         pending = Task { [weak self, lifecycle, lifecycleRevision] in
             guard let token = await lifecycle.beginOperation(module: .inputMethod, configRevision: lifecycleRevision)
             else {
-                if !Task.isCancelled { self?.complete(.skippedSuspendedOrDisabled, start: start) }
+                guard !Task.isCancelled, self?.events.sequence == sequence,
+                      self?.events.revision == revision else { return }
+                self?.complete(.skippedSuspendedOrDisabled, start: start)
                 return
             }
             defer { Task { await lifecycle.finishOperation(token: token) } }
@@ -253,9 +268,11 @@ public final class InputMethodSwitchingService: NSObject {
             }
             let (notifications, signal) = AsyncStream<InputSourceKey?>.makeStream(bufferingPolicy: .bufferingOldest(1))
             self?.readback = signal
-            if let outcome = KeyboardSource.select(key, catalog: catalog, stillCurrent: {
+            let outcome = KeyboardSource.select(key, catalog: catalog, stillCurrent: {
                 self?.events.sequence == sequence && self?.events.revision == revision && app == .frontmost
-            }) {
+            })
+            guard !Task.isCancelled, self?.events.sequence == sequence, self?.events.revision == revision else { return }
+            if let outcome {
                 self?.complete(outcome, start: start)
                 return
             }
