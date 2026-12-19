@@ -152,3 +152,15 @@ private final class Loopback: Sendable {
     let client = AIServiceClient(role: .translate, profile: .init(name: "x", baseURLString: "https://example.org", modelID: "x"), apiKey: "  ")
     await #expect(throws: AIServiceError.credentialUnavailable) { try await client.models() }
 }
+
+@Test func chatRejectsInvalidTextBeforeConnecting() async throws {
+    let server = try Loopback()
+    let client = server.client()
+    await #expect(throws: AIServiceError.emptyInput) {
+        try await client.chat(system: "translate", user: " \n\t")
+    }
+    await #expect(throws: AIServiceError.inputTooLong) {
+        try await client.chat(system: "translate", user: String(repeating: "文", count: 8001))
+    }
+    #expect(!server.pending(0))
+}

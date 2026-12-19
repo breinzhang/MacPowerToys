@@ -57,6 +57,7 @@ public final class AIServiceConfigurationModel {
             if draft.baseURLString != oldValue.baseURLString {
                 apiKey = ""
                 models = []
+                manual = true
             }
         }
     }
@@ -134,9 +135,14 @@ public final class AIServiceConfigurationModel {
         guard cleanupID == nil else { return }
         await perform {
             let url = try EndpointURLValidator.validate(draft.baseURLString)
-            guard !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft.modelID = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !draft.name.isEmpty, !draft.modelID.isEmpty else {
                 status = "请填写配置名称和模型"
+                return
+            }
+            guard !draft.modelID.contains(where: \.isNewline) else {
+                status = "模型 ID 不能包含换行符"
                 return
             }
             guard EndpointURLValidator.isLoopback(url) || !trimmedKey.isEmpty ||

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 import MacPowerToysCore
 @testable import MacPowerToysTranslation
@@ -148,4 +149,57 @@ private struct DirectoryCredentials: CredentialStoreProtocol {
     await form.retryCleanup()
     #expect(form.cleanupID == nil)
     #expect(try keys.count(role: .translate) == 0)
+}
+
+@MainActor @Test func changingAddressRestoresManualModelInput() async throws {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    let listener = try NWListener(using: parameters)
+    defer { listener.cancel() }
+    let queue = DispatchQueue(label: "TranslationTests.models")
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+            let body = #"{"data":[{"id":"first"}]}"#
+            let response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+    let states = AsyncStream<NWListener.State> { continuation in
+        listener.stateUpdateHandler = { continuation.yield($0) }
+    }
+    listener.start(queue: queue)
+    for await state in states {
+        if case .failed(let error) = state { throw error }
+        if case .ready = state { break }
+    }
+    let port = try #require(listener.port)
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let keys = DirectoryCredentials(root: root)
+    let store = SettingsStore(directory: root, credentials: keys)
+    let form = AIServiceConfigurationModel(role: .translate, store: store, credentials: keys)
+    form.draft.baseURLString = "http://127.0.0.1:\(port.rawValue)/v1"
+    await form.checkConnection(refreshModels: true)
+    try #require(form.models == ["first"] && !form.manual)
+    form.draft.baseURLString = "http://127.0.0.1:\(port.rawValue)/other"
+    #expect(form.models.isEmpty && form.manual)
+}
+
+@MainActor @Test func normalizeProfileBeforeSaving() async throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = DirectoryCredentials(root: root)
+    let store = SettingsStore(directory: root, credentials: keys)
+    let form = AIServiceConfigurationModel(role: .dictationASR, store: store, credentials: keys)
+    await form.load()
+    form.draft.name = " \t识别\n"
+    form.draft.modelID = "\n speech-model \r\n"
+    await form.save()
+    let saved = try #require(form.config.profiles.first)
+    #expect(saved.name == "识别" && saved.modelID == "speech-model")
+    form.draft.modelID = "speech\r\nmodel"
+    await form.save()
+    #expect(form.status == "模型 ID 不能包含换行符")
+    guard case .loaded(let settings) = await store.load() else { Issue.record("读取失败"); return }
+    #expect(settings.aiServices[.dictationASR]?.profiles == [saved])
 }

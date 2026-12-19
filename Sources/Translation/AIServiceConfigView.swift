@@ -33,7 +33,7 @@ public struct AIServiceConfigurationSection: View {
                     .foregroundStyle(.secondary)
             }
             Toggle("手动输入模型", isOn: $model.manual).disabled(model.models.isEmpty)
-            if model.manual {
+            if model.manual || model.models.isEmpty {
                 TextField("模型", text: $model.draft.modelID)
             } else {
                 Picker("模型", selection: $model.draft.modelID) {

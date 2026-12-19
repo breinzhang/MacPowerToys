@@ -2,6 +2,8 @@ import Foundation
 
 public enum AIServiceError: String, LocalizedError, Sendable {
     case notConfigured = "请先选择有效配置和模型"
+    case emptyInput = "文本为空"
+    case inputTooLong = "文本超过 8,000 字符，请缩短后重试"
     case invalidEndpoint = "请检查 Base URL"
     case credentialUnavailable = "密钥不可用，请重新输入"
     case authentication = "鉴权失败，请检查密钥"
@@ -72,9 +74,11 @@ public struct AIServiceClient: Sendable {
     }
 
     public func chat(system: String, user: String) async throws -> Completion {
-        guard role == .translate || role == .dictationPolish || role == .recordingPolish,
-              !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              role != .translate || user.count <= 8000 else { throw AIServiceError.notConfigured }
+        guard role == .translate || role == .dictationPolish || role == .recordingPolish else {
+            throw AIServiceError.notConfigured
+        }
+        guard !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AIServiceError.emptyInput }
+        guard role != .translate || user.count <= 8000 else { throw AIServiceError.inputTooLong }
         let body = try JSONSerialization.data(withJSONObject: [
             "model": profile.modelID, "stream": false,
             "messages": [["role": "system", "content": system], ["role": "user", "content": user]]
