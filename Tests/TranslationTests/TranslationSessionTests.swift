@@ -1,0 +1,277 @@
+import AppKit
+import Darwin
+import Foundation
+import MacPowerToysCore
+import Testing
+
+@testable import MacPowerToysTranslation
+
+private final class Loopback: Sendable {
+    let socketFD: Int32
+    let url: String
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(address.sin_len)
+        let ready = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, length) == 0 && listen(fd, 2) == 0 && getsockname(fd, $0, &length) == 0
+            }
+        }
+        guard ready else {
+            close(fd)
+            throw POSIXError(.EADDRNOTAVAIL)
+        }
+        socketFD = fd
+        url = "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))/v1"
+    }
+
+    deinit { close(socketFD) }
+
+    func pending(_ milliseconds: Int32) -> Bool {
+        var item = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
+        return poll(&item, 1, milliseconds) > 0
+    }
+
+    func respond(_ body: String, status: Int = 200, delay: Duration = .zero) -> Task<String, Error> {
+        Task.detached {
+            guard self.pending(90000) else { throw POSIXError(.ETIMEDOUT) }
+            let fd = accept(self.socketFD, nil, nil)
+            guard fd >= 0 else { throw POSIXError(.EIO) }
+            defer { close(fd) }
+            var flag: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &flag, 4)
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            var request = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = recv(fd, &buffer, buffer.count, 0)
+                guard count > 0 else { throw POSIXError(.EIO) }
+                request.append(contentsOf: buffer.prefix(count))
+                guard let split = request.range(of: Data("\r\n\r\n".utf8)) else { continue }
+                let header = String(decoding: request[..<split.lowerBound], as: UTF8.self).lowercased()
+                let line = header.components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }
+                let length = line.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+                if request.count >= split.upperBound + length { break }
+            }
+            try await Task.sleep(for: delay)
+            let response = Data("HTTP/1.1 \(status) Response\r\nConnection: close\r\n\r\n\(body)".utf8)
+            response.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    let n = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, 0)
+                    if n <= 0 { break }
+                    offset += n
+                }
+            }
+            return String(decoding: request, as: UTF8.self)
+        }
+    }
+
+}
+
+@Test func selectionGeometry() throws {
+    let display = CGRect(x: -1200, y: -200, width: 1200, height: 800)
+    let geometry = SelectionGeometry(screen: display)
+    #expect(
+        SelectionGeometry.appKit(CGRect(x: -1200, y: 400, width: 1200, height: 800), primaryHeight: 1000)
+            == display)
+    let r = try #require(geometry.selection(CGPoint(x: 50, y: 700), CGPoint(x: -200, y: 400)))
+    #expect(r == CGRect(x: -200, y: 400, width: 200, height: 200))
+    #expect(geometry.selection(.zero, .zero) == nil)
+    let tiny = try #require(geometry.selection(CGPoint(x: -1, y: -199), CGPoint(x: 0, y: -200)))
+    #expect(tiny.size == CGSize(width: 8, height: 8))
+    let pixels = try #require(geometry.pixels(tiny, width: 1853, height: 1231))
+    #expect(pixels.maxX == 1853 && pixels.maxY == 1231)
+    #expect(geometry.pixels(display, width: 1853, height: 1231) == CGRect(x: 0, y: 0, width: 1853, height: 1231))
+    #expect(geometry.key(123, shift: false, in: r)?.minX == -201)
+    #expect(geometry.key(125, shift: true, in: r)?.height == 199)
+    #expect(geometry.adjust(r, .topLeft, dx: 500, dy: -500).size == tiny.size)
+    #expect(geometry.adjust(r, .move, dx: -3000, dy: -3000).origin == display.origin)
+    let handles = [r.minY, r.midY, r.maxY].flatMap { y in
+        [r.minX, r.midX, r.maxX].compactMap { x in geometry.hit(CGPoint(x: x, y: y), in: r) }
+    }
+    #expect(handles == SelectionGeometry.Handle.allCases)
+    let panel = geometry.panel(tiny, size: CGSize(width: 80, height: 36))
+    #expect(display.contains(panel) && panel.minY > tiny.maxY && panel.maxX == 0)
+}
+
+@MainActor private func sample() throws -> CGImage {
+    let context = try #require(
+        CGContext(
+            data: nil, width: 900, height: 170, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(CGColor.white)
+    context.fill(CGRect(x: 0, y: 0, width: 900, height: 170))
+    let line = CTLineCreateWithAttributedString(
+        NSAttributedString(
+            string: "你好世界 Hello World",
+            attributes: [.font: NSFont.systemFont(ofSize: 68), .foregroundColor: NSColor.black]))
+    context.textPosition = CGPoint(x: 35, y: 60)
+    CTLineDraw(line, context)
+    return try #require(context.makeImage())
+}
+
+@MainActor @Test func isolatedVision() async throws {
+    let env = ProcessInfo.processInfo.environment
+
+    if let root = env["VISION_TEST_DIRECTORY"] {
+        let text = try await LocalVisionOCR.recognize(sample()).replacingOccurrences(of: " ", with: "")
+        #expect(text.contains("你好世界") && text.contains("HelloWorld"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root).isEmpty)
+        print("Vision recognition completed")
+        return
+    }
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let child = Process()
+    child.executableURL = URL(filePath: CommandLine.arguments[0])
+    let bundle = try #require(CommandLine.arguments.firstIndex(of: "--test-bundle-path"))
+    let path = CommandLine.arguments[bundle + 1]
+    child.arguments = [
+        "--test-bundle-path", path, "--filter", "isolatedVision", path, "--testing-library", "swift-testing",
+    ]
+    child.environment = env.merging(["TMPDIR": dir.path + "/", "VISION_TEST_DIRECTORY": dir.path]) { _, new in new
+    }
+    let output = Pipe()
+    child.standardOutput = output
+    try child.run()
+    await Task.detached { child.waitUntilExit() }.value
+    #expect(child.terminationStatus == 0)
+    #expect(
+        String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains(
+            "Vision recognition completed"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+}
+
+@MainActor private func until(_ done: () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(90)
+    while !done() {
+        guard ContinuousClock.now < end else { throw POSIXError(.ETIMEDOUT) }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor @Test func translationLifecycle() async throws {
+    let server = try Loopback()
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let credentials = DirectoryCredentials(root: root)
+    let store = SettingsStore(directory: root, credentials: credentials)
+    _ = await store.load()
+    let profile = AIServiceProfile(name: "local", baseURLString: server.url, modelID: "test")
+    try await store.upsertProfile(profile, role: .translate)
+    try await store.selectActiveProfile(role: .translate, profileID: profile.id)
+    let lifecycle = LifecycleCoordinator()
+    let session = TranslationSession(lifecycle: lifecycle, store: store, credentials: credentials)
+    #expect(await session.begin() == false)
+    await lifecycle.markVerifiedActive()
+    try #require(await session.begin())
+    let app = AXUIElementCreateApplication(getpid())
+    let screen = CGRect(x: -900, y: 0, width: 900, height: 170)
+    session.stage(
+        .init(pid: getpid(), window: app, element: app, range: NSRange(location: 0, length: 1), bounds: screen))
+    #expect(session.phase == .textSelected && session.reads == 0 && !server.pending(10))
+    session.translate()
+    session.translate()
+    try await until { session.phase == .idle }
+    #expect(session.reads == 1 && session.selection == nil && !server.pending(10))
+    try #require(await session.begin())
+    session.freeze(try sample(), on: screen, display: nil)
+    weak var image: CGImage?
+    image = session.frame
+    #expect(image != nil)
+    session.adjust(screen.insetBy(dx: 12, dy: 10))
+    session.adjust(screen.insetBy(dx: 4, dy: 5))
+    #expect(session.phase == .adjusting && session.recognitions == 0 && !server.pending(20))
+    let response = #"{"choices":[{"message":{"content":"完成"},"finish_reason":"length"}]}"#
+    let request = server.respond(response)
+    session.translate()
+    session.translate()
+
+    try await until { session.phase == .result }
+    #expect(session.output == "完成" && session.message.contains("截断"))
+    #expect(session.recognitions == 1 && !server.pending(20))
+    let wire = try await request.value
+    #expect(wire.contains("POST /v1/chat/completions"))
+    let json = try #require(
+        try JSONSerialization.jsonObject(with: Data(wire.components(separatedBy: "\r\n\r\n").last!.utf8))
+            as? [String: Any])
+    #expect(Set(json.keys) == ["messages", "model", "stream"])
+    let messages = try #require(json["messages"] as? [[String: String]])
+    #expect(messages.last?["content"] == session.source && session.source.contains("Hello"))
+    session.source = String(repeating: "字", count: 8001)
+    session.retry()
+    try await until { session.phase == .result }
+    #expect(session.message == AIServiceError.inputTooLong.rawValue && !server.pending(10))
+    #expect(image != nil)
+    session.cancel()
+    #expect(image == nil)
+    try #require(await session.begin())
+    session.freeze(try sample(), on: screen, display: nil)
+    weak var processing: CGImage?
+    processing = session.frame
+    session.adjust(screen)
+    session.translate()
+    try await until { session.recognitions == 2 }
+    session.cancel()
+    #expect(processing == nil)
+    try #require(await session.begin())
+    session.freeze(try sample(), on: screen, display: nil)
+    session.adjust(screen)
+    session.translate()
+    try await until { server.pending(0) }
+    let old = server.respond(response, delay: .seconds(1))
+    try await until { !server.pending(0) }
+    try #require(await session.begin())
+    session.freeze(try sample(), on: screen, display: nil)
+    session.adjust(screen)
+    let fresh = server.respond(response.replacingOccurrences(of: "完成", with: "新结果"))
+    session.translate()
+    try await until { session.phase == .result }
+    _ = try await fresh.value
+    _ = try await old.value
+    #expect(session.output == "新结果")
+    session.source = "Edited"
+    session.language = "日语"
+    let edited = server.respond(response)
+    session.retry()
+    try await until { session.phase == .result }
+    let payload = try await edited.value
+    #expect(payload.contains("Edited") && payload.contains("日语"))
+    session.cancel()
+    for action in 0...3 {
+        try #require(await session.begin())
+        session.freeze(try sample(), on: screen, display: nil)
+        weak var retained: CGImage?
+        retained = session.frame
+        session.adjust(screen)
+        if action == 0 {
+            #expect((ContinuousClock.now.duration(to: session.deadline)) > .seconds(119))
+            session.expire(at: session.deadline - .seconds(1))
+            #expect(retained != nil)
+            session.expire(at: session.deadline)
+        } else {
+            session.translate()
+            try await until { server.pending(0) }
+            let late = server.respond(response, delay: .milliseconds(350))
+            try await until { !server.pending(0) }
+            switch action {
+            case 1: await lifecycle.bumpConfigRevision(for: .translation)
+            case 2: await lifecycle.setModuleEnabled(.translation, enabled: false)
+            default: await lifecycle.enterSuspension(.screenLocked)
+            }
+            try await until { session.phase == .idle }
+            if action == 2 { await lifecycle.setModuleEnabled(.translation, enabled: true) }
+            _ = try await late.value
+        }
+        #expect(session.output.isEmpty && session.phase == .idle && retained == nil)
+    }
+}
