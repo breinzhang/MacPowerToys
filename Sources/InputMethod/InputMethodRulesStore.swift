@@ -61,6 +61,8 @@ public final class InputMethodRulesController {
     public private(set) var moduleEnabled = false
     public private(set) var isReadOnly = false
 
+    var onChange: (@MainActor () -> Void)?
+
     public init(store: SettingsStore) {
         self.store = store
     }
@@ -68,11 +70,15 @@ public final class InputMethodRulesController {
     private func update(_ change: (@Sendable (inout AppSettingsDocument) throws -> Void)?) async throws {
         do {
             let document = try await store.inputSettings(change: change)
+            let changed = rules != document.inputMethodRules || moduleEnabled != (document.modules[.inputMethod] == true)
             rules = document.inputMethodRules
             moduleEnabled = document.modules[.inputMethod] == true
             isReadOnly = false
+            if changed { onChange?() }
         } catch SettingsError.readOnly {
             isReadOnly = true
+            moduleEnabled = false
+            onChange?()
             throw SettingsError.readOnly
         }
     }
