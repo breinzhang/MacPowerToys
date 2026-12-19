@@ -19,16 +19,24 @@ public func evaluateRuleStatus(rule: InputMethodRuleRecord,
 }
 
 public enum InputMethodRuleError: LocalizedError {
-    case duplicateBundleID, invalidBundleID, invalidSourceID, missingRule
+    case duplicateBundleID, ownApplication, invalidBundleID, invalidSourceID, missingRule
 
     public var errorDescription: String? {
         switch self {
         case .duplicateBundleID: "此应用已有规则，请编辑原规则。"
+        case .ownApplication: "无法为本应用添加输入法规则。"
         case .invalidBundleID: "应用缺少有效的 Bundle ID，无法保存。"
         case .invalidSourceID: "请选择有效的输入源。"
         case .missingRule: "找不到该应用的规则。"
         }
     }
+}
+
+func validateApplicationID(_ id: String) throws {
+    guard !id.isEmpty, id == id.trimmingCharacters(in: .whitespacesAndNewlines)
+    else { throw InputMethodRuleError.invalidBundleID }
+    guard id.caseInsensitiveCompare(AppIdentity.bundleIdentifier) != .orderedSame
+    else { throw InputMethodRuleError.ownApplication }
 }
 
 private extension SettingsStore {
@@ -85,8 +93,7 @@ public final class InputMethodRulesController {
     }
 
     public func add(_ rule: InputMethodRuleRecord) async throws {
-        guard !rule.bundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { throw InputMethodRuleError.invalidBundleID }
+        try validateApplicationID(rule.bundleID)
         guard !rule.sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw InputMethodRuleError.invalidSourceID }
         try await update { document in

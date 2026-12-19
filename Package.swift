@@ -13,7 +13,8 @@ let package = Package(
         .target(name: "MacPowerToysInputMethod", dependencies: ["MacPowerToysCore"], path: "Sources/InputMethod"),
         .testTarget(name: "InputMethodTests", dependencies: ["MacPowerToysInputMethod", "MacPowerToysCore"],
                     path: "Tests/InputMethodTests"),
-        .executableTarget(name: "AppShell", dependencies: ["MacPowerToysCore"], path: "Sources/AppShell"),
+        .executableTarget(name: "AppShell", dependencies: ["MacPowerToysCore", "MacPowerToysInputMethod"],
+                          path: "Sources/AppShell"),
         .testTarget(name: "AppShellTests", dependencies: ["AppShell"]),
         .testTarget(name: "CoreTests", dependencies: ["MacPowerToysCore"], path: "Tests/CoreTests")
     ],

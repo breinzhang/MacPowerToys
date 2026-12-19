@@ -9,7 +9,7 @@ import MacPowerToysCore
 struct InputMethodRulesTests {
     @Test func applicationDiscoveryAndSettingsLayout() throws {
         let url = try #require(NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder"))
-        let app = try #require(InstalledApplicationDiscovery.application(at: url))
+        let app = try InstalledApplicationDiscovery.application(at: url)
         #expect(app.id == "com.apple.finder")
         #expect(!app.name.isEmpty)
         #expect(app.icon.isValid)
@@ -21,6 +21,33 @@ struct InputMethodRulesTests {
         view.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
         view.layoutSubtreeIfNeeded()
         #expect(!view.subviews.isEmpty)
+    }
+
+    @Test func applicationNamesAndSelfExclusion() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func application(_ filename: String, id: String, displayName: String, name: String) throws -> InstalledApplication {
+            let url = root.appending(path: "\(filename).app")
+            let contents = url.appending(path: "Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": id, "CFBundleDisplayName": displayName, "CFBundleName": name,
+                        "CFBundlePackageType": "APPL"]
+            try PropertyListEncoder().encode(info).write(to: contents.appending(path: "Info.plist"))
+            return try InstalledApplicationDiscovery.application(at: url)
+        }
+        let named = try application("First", id: "org.example.first", displayName: "  ", name: " 名称 ")
+        #expect(named.name == "名称")
+        let fallback = try application("Second", id: "org.example.second", displayName: "", name: "  ")
+        #expect(fallback.name == "Second")
+        #expect(throws: InputMethodRuleError.ownApplication) {
+            _ = try application("Self", id: AppIdentity.bundleIdentifier, displayName: "自身", name: "自身")
+        }
+        let controller = InputMethodRulesController(store: SettingsStore(directory: root))
+        let rule = InputMethodRuleRecord(bundleID: AppIdentity.bundleIdentifier, displayName: "自身",
+                                         sourceID: "com.apple.keylayout.ABC", sourceName: "ABC")
+        await #expect(throws: InputMethodRuleError.ownApplication) { try await controller.add(rule) }
+        try await controller.reload()
+        #expect(controller.rules.isEmpty)
     }
 
     @Test func selectableSources() throws {

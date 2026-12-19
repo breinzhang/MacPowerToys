@@ -51,7 +51,10 @@ public final class TISInputSourceCatalog: NSObject {
     @discardableResult
     public func enumerate() -> [InputSourceDescriptor] {
         references.removeAll()
-        let list = TISCreateInputSourceList(nil, false).takeRetainedValue() as! [TISInputSource]
+        guard let list = TISCreateInputSourceList(nil, false)?.takeRetainedValue() as? [TISInputSource] else {
+            sources = []
+            return []
+        }
         var entries: [InputSourceDescriptor] = []
         var seen = Set<InputSourceKey>()
         for source in list {

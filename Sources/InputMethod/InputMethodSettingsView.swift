@@ -4,6 +4,7 @@ import MacPowerToysCore
 public struct InputMethodSettingsView: View {
     @State private var controller: InputMethodRulesController
     @State private var catalog = TISInputSourceCatalog()
+    @State private var reloadGeneration = 0
     @State private var query = ""
     @State private var adding = false
     @State private var removal: InputMethodRuleRecord?
@@ -38,7 +39,13 @@ public struct InputMethodSettingsView: View {
         }
         .formStyle(.grouped)
         .disabled(controller.isReadOnly)
-        .task {
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            reloadGeneration += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            reloadGeneration += 1
+        }
+        .task(id: reloadGeneration) {
             catalog.enumerate()
             do { try await controller.reload() } catch { failure = errorMessage(error) }
         }
@@ -143,6 +150,7 @@ private struct AddRuleView: View {
                         do {
                             guard let app = try await InstalledApplicationDiscovery.choose() else { return }
                             if !apps.contains(where: { $0.id == app.id }) { apps.append(app) }
+                            failure = nil
                             appID = app.id
                         } catch { failure = errorMessage(error) }
                     }
@@ -164,6 +172,7 @@ private struct AddRuleView: View {
         .formStyle(.grouped)
         .frame(minWidth: 460, minHeight: 340)
         .onAppear { apps = InstalledApplicationDiscovery.running() }
+        .onChange(of: appID) { failure = nil }
         .onChange(of: catalog.sources) {
             if !catalog.sources.contains(where: { $0.id == sourceID }) { sourceID = nil }
         }
