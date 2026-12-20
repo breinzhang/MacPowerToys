@@ -1,6 +1,8 @@
 import SwiftUI
 
 public enum DictationCapsuleGeometry {
+    static let shadowMargin: CGFloat = 10
+
     public static func frame(visibleFrame v: CGRect, screenFrame: CGRect) -> CGRect {
         let width = min(96, v.width), height = min(22, v.height)
         let inset: CGFloat = v.minY - screenFrame.minY <= 1 ? 24 : 10
@@ -16,15 +18,18 @@ public enum DictationCapsuleGeometry {
     private var last = ContinuousClock.now
 
     init(screen: NSScreen) {
-        let rect = DictationCapsuleGeometry.frame(visibleFrame: screen.visibleFrame, screenFrame: screen.frame)
+        let margin = DictationCapsuleGeometry.shadowMargin
+        let content = DictationCapsuleGeometry.frame(visibleFrame: screen.visibleFrame, screenFrame: screen.frame)
+        let rect = content.insetBy(dx: -margin, dy: -margin)
         super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         ignoresMouseEvents = true
         hidesOnDeactivate = false
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        hasShadow = false
         isOpaque = false
         backgroundColor = .clear
-        contentView = NSHostingView(rootView: VoiceWaveCapsule(wave: wave))
+        contentView = NSHostingView(rootView: VoiceWaveCapsule(wave: wave).padding(margin))
         setFrame(rect, display: false)
     }
 

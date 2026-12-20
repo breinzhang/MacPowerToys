@@ -4,9 +4,13 @@ import Synchronization
 
 final class DictationPCMConverter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "MacPowerToys.Dictation.PCM")
-    private let packets = Mutex<[Packet]?>([])
+    private struct Buffer {
+        var pending: [Packet] = []
+        var convertingOrDelivering = 0
+    }
+
+    private let packets = Mutex<Buffer?>(Buffer())
     private let inputFormat: AVAudioFormat
-    private let capacity = DispatchSemaphore(value: 32)
     private let converter: AVAudioConverter
     private let output: AVAudioFormat
     private let deliver: @MainActor @Sendable ([Int16]?, Double) -> Void
@@ -30,14 +34,9 @@ final class DictationPCMConverter: @unchecked Sendable {
     }
 
     func enqueue(_ input: AVAudioPCMBuffer) {
-        guard capacity.wait(timeout: .now()) == .success else {
-            DispatchQueue.main.async { self.deliver(nil, 0) }
-            return
-        }
         guard input.frameLength > 0, input.format == inputFormat,
               let copy = AVAudioPCMBuffer(pcmFormat: input.format, frameCapacity: input.frameLength),
               let source = input.floatChannelData, let destination = copy.floatChannelData else {
-            capacity.signal()
             DispatchQueue.main.async { self.deliver(nil, 0) }
             return
         }
@@ -46,11 +45,16 @@ final class DictationPCMConverter: @unchecked Sendable {
             destination[channel].update(from: source[channel], count: Int(input.frameLength))
         }
         let packet = Packet(buffer: copy)
-        packets.withLock { pending in
-            guard pending != nil else { capacity.signal(); return }
-            pending?.append(packet)
+        packets.withLock { buffer in
+            guard let count = buffer?.pending.count, let active = buffer?.convertingOrDelivering,
+                  count + active < 32 else { return }
+            buffer?.pending.append(packet)
             queue.async {
-                guard let next = self.packets.withLock({ $0?.removeFirst() }) else { return }
+                let next = self.packets.withLock { state -> Packet? in
+                    state?.convertingOrDelivering += 1
+                    return state?.pending.removeFirst()
+                }
+                guard let next else { return }
                 self.convert(next)
             }
         }
@@ -64,7 +68,7 @@ final class DictationPCMConverter: @unchecked Sendable {
         let length = Double(packet?.buffer.frameLength ?? 0)
         let frames = AVAudioFrameCount(ceil(length * 16000 / converter.inputFormat.sampleRate)) + 1024
         guard let buffer = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: frames) else {
-            DispatchQueue.main.async { self.deliver(nil, 0) }
+            publish(nil, rms: 0, consumed: packet != nil)
             return
         }
         var supplied = false
@@ -81,10 +85,16 @@ final class DictationPCMConverter: @unchecked Sendable {
             return sum + normalized * normalized
         } ?? 0
         let rms = sqrt(power / Double(max(1, buffer.frameLength)))
-        let consumed = packet != nil
+        publish(status == .error ? nil : samples, rms: rms, consumed: packet != nil)
+    }
+
+    private func publish(_ samples: [Int16]?, rms: Double, consumed: Bool) {
         DispatchQueue.main.async {
-            if consumed { self.capacity.signal() }
-            self.deliver(status == .error ? nil : samples, rms)
+            let active = self.packets.withLock { state in
+                if consumed { state?.convertingOrDelivering -= 1 }
+                return state != nil
+            }
+            if active { self.deliver(samples, rms) }
         }
     }
 

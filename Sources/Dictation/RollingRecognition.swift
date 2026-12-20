@@ -83,6 +83,7 @@ struct RollingRecognition {
             let covered = lastGoodEnd - start
             let advance: Int
             if response == nil && covered > 16000 {
+                previousEnd = lastGoodEnd
                 advance = covered - 16000
             } else {
                 advance = 112000
@@ -103,7 +104,7 @@ struct RollingRecognition {
             lastGoodValue = ""
             samples.removeFirst(advance)
             start += advance
-            next = previousEnd + 6400
+            next = window.frames.upperBound + 6400
         }
         return true
     }

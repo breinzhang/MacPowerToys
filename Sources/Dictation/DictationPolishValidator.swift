@@ -26,6 +26,7 @@ public enum DictationPolishValidator {
                 result.append(c)
                 continue
             }
+            if "!?".contains(c), before.isASCII, before.isLetter, after.isWhitespace { continue }
             if ".,!?;:".contains(c), !(identifier(before) && identifier(after)),
                !(identifier(before) && "!?;:".contains(c)),
                !(c == "." && after.isNumber) { continue }

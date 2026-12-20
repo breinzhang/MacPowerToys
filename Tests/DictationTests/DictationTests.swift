@@ -242,7 +242,8 @@ import Testing
     #expect(!listener.pending(20))
 }
 
-@Test @MainActor func boundaryFailureRecovers() async throws {
+@Test(arguments: [0, 6400]) @MainActor
+func boundaryFailureRecovers(extraFrames: Int) async throws {
     let listener = try DictationListener()
     let life = LifecycleCoordinator()
     await life.markVerifiedActive()
@@ -255,9 +256,10 @@ import Testing
     try await waitUntil { target.changes.count == 1 }
     session.feed(Array(repeating: 1, count: 16000))
     _ = try await listener.respond("{}", status: 500).value
-    session.feed(Array(repeating: 1, count: 6400))
+    if extraFrames > 0 { session.feed(Array(repeating: 1, count: extraFrames)) }
     session.keyUp()
-    _ = try await listener.respond(#"{"text":"文件然后保存"}"#).value
+    let request = try await listener.respond(#"{"text":"文件然后保存"}"#).value
+    #expect(request.contains(String(repeating: "\u{1}\u{0}", count: 32000 + extraFrames)))
     try await waitUntil { session.finished }
     #expect(target.view.string == "前🙂好的好的今天检查文件然后保存后👩‍💻")
 }
@@ -304,5 +306,32 @@ import Testing
         #expect(session.finished)
         #expect(target.view.string == "前🙂草稿后👩‍💻")
         #expect(!listener.pending(30))
+    }
+}
+
+@Test @MainActor func cancelQueuedAudioReleasesConverter() async throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+    buffer.frameLength = 1024
+    let channels = try #require(buffer.floatChannelData)
+    for channel in 0..<2 { channels[channel].update(repeating: 0.25, count: 1024) }
+    weak var released: DictationPCMConverter?
+    do {
+        let converter = try #require(DictationPCMConverter(input: format) { _, _ in
+            Issue.record("取消后仍收到音频")
+        })
+        released = converter
+        for _ in 0..<64 { converter.enqueue(buffer) }
+        converter.cancel()
+    }
+    try await waitUntil { released == nil }
+}
+
+@Test func englishEndPunctuation() {
+    for mark in ["?", "!"] {
+        #expect(DictationPolishValidator.accepts(original: "Are you ready", content: "Are you ready" + mark,
+                                                 finishReason: "stop"))
+        #expect(!DictationPolishValidator.accepts(original: "item" + mark + ".value", content: "item.value",
+                                                  finishReason: "stop"))
     }
 }
