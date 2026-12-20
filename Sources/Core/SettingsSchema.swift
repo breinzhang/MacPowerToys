@@ -144,6 +144,22 @@ public enum EndpointURLValidator {
     }
 }
 
+public struct DictationPreferencesRecord: Codable, Sendable, Equatable {
+    public var polishEnabled = true
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        polishEnabled = try values.decodeIfPresent(Bool.self, forKey: .polishEnabled) ?? true
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decode(_ type: DictationPreferencesRecord.Type, forKey key: Key) throws -> DictationPreferencesRecord {
+        try decodeIfPresent(type, forKey: key) ?? DictationPreferencesRecord()
+    }
+}
+
 public struct AppSettingsDocument: Codable, Sendable, Equatable {
     public private(set) var schemaVersion = 3
     public var modules = Dictionary(uniqueKeysWithValues: ModuleID.allCases.map { ($0, true) })
@@ -151,6 +167,7 @@ public struct AppSettingsDocument: Codable, Sendable, Equatable {
     public var inputMethodRules: [InputMethodRuleRecord] = []
     public var pomodoroPreferences = PomodoroPreferencesRecord()
     public var translationPreferences = TranslationPreferencesRecord()
+    public var dictationPreferences = DictationPreferencesRecord()
     public var recordingPreferences = RecordingPreferencesRecord()
     public internal(set) var aiServices = Dictionary(uniqueKeysWithValues: AIServiceRole.allCases.map {
         ($0, AIServiceRoleConfig())

@@ -1,3 +1,4 @@
+import MacPowerToysDictation
 import SwiftUI
 import Carbon
 import MacPowerToysMonitor
@@ -93,7 +94,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
 struct SettingsRootView: View {
     @Bindable var model: ShellModel
-    @State private var showingRecordingAI = false
+    @State private var showingAI = false
 
     var body: some View {
         NavigationSplitView {
@@ -104,7 +105,7 @@ struct SettingsRootView: View {
         } detail: {
             let current = model.section ?? .general
             VStack(alignment: .leading, spacing: 0) {
-                if let module = current.module, module != .inputMethod {
+                if let module = current.module, module != .inputMethod, module != .dictation {
                     Toggle("启用" + current.title, isOn: Binding(
                         get: { model.state.enabled.contains(module) },
                         set: { model.setModule(module, enabled: $0) }))
@@ -130,22 +131,18 @@ struct SettingsRootView: View {
         case .monitor: MonitorSettingsView(model: model.monitorModel)
         case .translation: TranslationSettingsView(store: model.settingsStore, credentials: model.credentialStore)
         case .dictation:
-            DualRoleAISettingsView(feature: .dictation, store: model.settingsStore, credentials: model.credentialStore)
+            DictationSettingsView(
+                enabled: Binding(get: { model.state.enabled.contains(.dictation) },
+                                 set: { model.setModule(.dictation, enabled: $0) }),
+                polish: Binding(get: { model.document.dictationPreferences.polishEnabled },
+                                set: model.saveDictationPolish)
+            ) {
+                serviceSettings(.dictation)
+            }
         case .recording:
             RecordingSettingsView(preferences: Binding(get: { model.document.recordingPreferences },
                                                        set: model.saveRecording)) {
-                Section("AI 服务配置") {
-                    Button("配置识别与润色…") { showingRecordingAI = true }
-                        .sheet(isPresented: $showingRecordingAI, onDismiss: {
-                            Task { await model.refreshServiceSettings() }
-                        }) {
-                            VStack {
-                                DualRoleAISettingsView(feature: .recording, store: model.settingsStore,
-                                                       credentials: model.credentialStore)
-                                Button("完成") { showingRecordingAI = false }.keyboardShortcut(.cancelAction)
-                            }.padding().frame(width: 560, height: 560)
-                        }
-                }
+                serviceSettings(.recording)
             }
         case .pomodoro:
             if let timer = model.pomodoroModel {
@@ -153,6 +150,21 @@ struct SettingsRootView: View {
             } else {
                 ProgressView().task { await model.openPomodoro() }
             }
+        }
+    }
+
+    private func serviceSettings(_ feature: DualRoleAISettingsView.Feature) -> some View {
+        Section("AI 服务配置") {
+            Button("配置识别与润色…") { showingAI = true }
+                .sheet(isPresented: $showingAI, onDismiss: {
+                    Task { await model.refreshServiceSettings() }
+                }) {
+                    VStack {
+                        DualRoleAISettingsView(feature: feature, store: model.settingsStore,
+                                               credentials: model.credentialStore)
+                        Button("完成") { showingAI = false }.keyboardShortcut(.cancelAction)
+                    }.padding().frame(width: 560, height: 560)
+                }
         }
     }
 

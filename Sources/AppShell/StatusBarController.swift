@@ -45,7 +45,11 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         primary.button?.action = #selector(mainClicked)
         model.onChange = { [weak self] menu in self?.update(menu) }
         keys.onTransition = { [weak self] action, down in
-            guard down, let self else { return }
+            guard let self else { return }
+            guard down else {
+                if action == .dictation { model.releaseDictation() }
+                return
+            }
             if let listening = model.recordingKey, let combo = model.state.hotkeys[action] {
                 model.bind(listening, to: combo)
                 return
@@ -57,7 +61,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             case .selectionTranslate: model.translationCoordinator.showSelection()
             case .ocrTranslate: model.translationCoordinator.showRegion()
             case .recording: self.showRecording()
-            case .dictation: break
+            case .dictation: model.startDictation()
             }
         }
         model.openRecordingSettings = { [weak self] in

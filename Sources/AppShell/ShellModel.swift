@@ -1,3 +1,5 @@
+import MacPowerToysDictation
+import OSLog
 import SwiftUI
 import UserNotifications
 import MacPowerToysCore
@@ -83,6 +85,9 @@ final class ShellModel {
     private(set) var pomodoroModel: PomodoroModel?
     private(set) var document = AppSettingsDocument()
     var section: SettingsSection? = .general
+    var dictationTarget: (() -> (target: any TextInsertionTargetProtocol, screen: NSScreen)?)?
+    @ObservationIgnored private var dictationStart: Task<Void, Never>?
+    @ObservationIgnored private var dictationSession: DictationSession?
     var openRecordingSettings: (() -> Void)?
     @ObservationIgnored lazy var recordingController = RecordingController(
         lifecycle: lifecycle, credentials: credentialStore,
@@ -214,6 +219,7 @@ final class ShellModel {
     func clean(_ plan: CleanupPlan) async -> [String] {
         guard let cleaner, !cleaning else { return ["无法开始清理。"] }
         cleaning = true
+        cancelDictation()
         translationCoordinator.stop()
         switchingService.stop()
         defer {
@@ -246,6 +252,7 @@ final class ShellModel {
     }
 
     func terminate() async {
+        cancelDictation()
         suppressWrites = true
         translationCoordinator.stop()
         stopInputMethod()
@@ -358,6 +365,21 @@ final class ShellModel {
         document.pomodoroPreferences = updated.pomodoroPreferences
     }
 
+    func saveDictationPolish(_ enabled: Bool) {
+        guard !suppressWrites, !cleaning, readOnlyMessage == nil else { return }
+        pending = Task { [weak self, pending, settingsStore] in
+            await pending?.value
+            do {
+                let latest = try await settingsStore.updatePreferences {
+                    $0.dictationPreferences.polishEnabled = enabled
+                }
+                await self?.applyServiceSettings(latest)
+            } catch {
+                self?.error = "语音输入设置保存失败。"
+            }
+        }
+    }
+
     func saveRecording(_ preferences: RecordingPreferencesRecord) {
         guard !suppressWrites, !cleaning, readOnlyMessage == nil else { return }
         document.recordingPreferences = preferences
@@ -387,14 +409,66 @@ final class ShellModel {
 
     func refreshServiceSettings() async {
         guard !suppressWrites, case .loaded(let latest) = await settingsStore.load() else { return }
+        await applyServiceSettings(latest)
+    }
+
+    private func applyServiceSettings(_ latest: AppSettingsDocument) async {
         let translationChanged = latest.translationPreferences != document.translationPreferences
             || latest.aiServices[.translate] != document.aiServices[.translate]
+        let dictationChanged = latest.dictationPreferences != document.dictationPreferences
+            || latest.aiServices[.dictationASR] != document.aiServices[.dictationASR]
+            || latest.aiServices[.dictationPolish] != document.aiServices[.dictationPolish]
         let recordingChanged = [AIServiceRole.recordingASR, .recordingPolish].contains {
             latest.aiServices[$0] != document.aiServices[$0]
         }
         document = latest
+        if dictationChanged { _ = await lifecycle.bumpConfigRevision(for: .dictation) }
         if translationChanged { _ = await lifecycle.bumpConfigRevision(for: .translation) }
         if recordingChanged { _ = await lifecycle.bumpConfigRevision(for: .recording) }
+    }
+
+    func startDictation() {
+        guard state.enabled.contains(.dictation), !cleaning, !suppressWrites, readOnlyMessage == nil,
+              dictationStart == nil, dictationSession == nil else { return }
+        let logger = Logger(subsystem: AppIdentity.bundleIdentifier, category: "dictation")
+        guard let destination = dictationTarget?() else {
+            logger.notice("eventCode=targetUnavailable")
+            return
+        }
+        dictationStart = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { dictationStart = nil } }
+            await drainSettingsChanges()
+            guard !Task.isCancelled, !suppressWrites, case .loaded(let latest) = await settingsStore.load() else {
+                return
+            }
+            await applyServiceSettings(latest)
+            let revision = await lifecycle.state.configRevisions[.dictation, default: 0]
+            guard !Task.isCancelled, state.enabled.contains(.dictation), !cleaning, !suppressWrites else { return }
+            do {
+                let session = try DictationSession(
+                    lifecycle: lifecycle, target: destination.target, settings: document,
+                    credentials: credentialStore, configRevision: revision,
+                    polish: document.dictationPreferences.polishEnabled)
+                dictationSession = session
+                session.onFinish = { [weak self] _ in self?.dictationSession = nil }
+                await session.keyDown(screen: destination.screen)
+            } catch {
+                logger.notice("eventCode=sessionUnavailable")
+            }
+        }
+    }
+
+    private func cancelDictation() {
+        dictationStart?.cancel()
+        dictationStart = nil
+        dictationSession?.cancel()
+    }
+
+    func releaseDictation() {
+        dictationStart?.cancel()
+        dictationStart = nil
+        dictationSession?.keyUp()
     }
 
     func toggleRecording() async {
@@ -427,6 +501,7 @@ final class ShellModel {
         } else {
             state.enabled.remove(module)
         }
+        if module == .dictation && !enabled { cancelDictation() }
         if module == .translation {
             if enabled && !cleaning { translationCoordinator.start() }
             else { translationCoordinator.stop() }

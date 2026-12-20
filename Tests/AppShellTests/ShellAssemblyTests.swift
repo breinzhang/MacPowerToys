@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import AVFoundation
 import Testing
@@ -272,4 +273,37 @@ func shellCleanup(_ mode: String) async throws {
     #expect(task("observer") == nil)
     keys.onTransition(.ocrTranslate, true)
     #expect(task("launch") == nil)
+}
+
+@MainActor @Test func dictationSettingsAssembly() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let manager = CarbonHotkeyManager()
+    defer {
+        manager.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    let store = SettingsStore(directory: root)
+    var state = AppShellState()
+    state.enabled = [.dictation]
+    state.hotkeys[.dictation]?.enabled = false
+    let model = ShellModel(state: state, manager: manager, store: store)
+    model.section = .dictation
+    let view = NSHostingView(rootView: SettingsRootView(model: model).detail(.dictation))
+    #expect(view.fittingSize.height > 0)
+    let clipboard = NSPasteboard.general.changeCount
+    let window = NSApp.keyWindow
+    model.startDictation()
+    model.releaseDictation()
+    #expect(NSPasteboard.general.changeCount == clipboard)
+    #expect(NSApp.keyWindow === window)
+    model.saveDictationPolish(false)
+    await model.drainSettingsChanges()
+    #expect(!model.document.dictationPreferences.polishEnabled)
+    #expect(await SettingsStore(directory: root).load() == .loaded(model.document))
+    #expect(await model.lifecycle.state.configRevisions[.dictation] == 1)
+    try await store.upsertProfile(.localTemplate(), role: .dictationASR, newCredential: nil)
+    await model.refreshServiceSettings()
+    #expect(await model.lifecycle.state.configRevisions[.dictation] == 2)
+    await model.terminate()
 }

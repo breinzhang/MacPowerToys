@@ -122,3 +122,20 @@ func protectsOriginal(raw: String) async throws {
     try document.validate()
     #expect(document.pomodoroPreferences.showCountdown)
 }
+
+@Test func loadsV3WithoutDictationPreferences() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SettingsStore(directory: root)
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules[.dictation] = false
+    let data = try JSONEncoder().encode(document)
+    var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    fields.removeValue(forKey: "dictationPreferences")
+    try JSONSerialization.data(withJSONObject: fields).write(to: store.fileURL)
+    #expect(document.dictationPreferences.polishEnabled)
+    #expect(await SettingsStore(directory: root).load() == .loaded(document))
+    fields["dictationPreferences"] = [:] as [String: Bool]
+    let partial = try JSONSerialization.data(withJSONObject: fields)
+    #expect(try JSONDecoder().decode(AppSettingsDocument.self, from: partial) == document)
+}
