@@ -48,8 +48,16 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             guard down, let self else { return }
             if let listening = model.recordingKey, let combo = model.state.hotkeys[action] {
                 model.bind(listening, to: combo)
-            } else if action == .recording {
-                self.showRecording()
+                return
+            }
+            if action.module == .translation {
+                guard model.state.enabled.contains(.translation), !model.cleaning, !model.suppressWrites else { return }
+            }
+            switch action {
+            case .selectionTranslate: model.translationCoordinator.showSelection()
+            case .ocrTranslate: model.translationCoordinator.showRegion()
+            case .recording: self.showRecording()
+            case .dictation: break
             }
         }
         model.openRecordingSettings = { [weak self] in

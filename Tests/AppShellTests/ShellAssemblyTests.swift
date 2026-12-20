@@ -200,3 +200,76 @@ func shellCleanup(_ mode: String) async throws {
     #expect(controller.onChange == nil)
     #expect(await model.lifecycle.state.suspensionReasons.contains(.terminating))
 }
+
+@MainActor @Test func shellTranslationAssembly() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = SettingsStore(directory: root)
+    let keys = CarbonHotkeyManager()
+    defer {
+        keys.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules = document.modules.mapValues { _ in false }
+    document.modules[.translation] = true
+    let actions: [HotkeyAction] = [.selectionTranslate, .ocrTranslate]
+    for action in actions { document.hotkeys[action]?.enabled = false }
+    try await store.save(document)
+    let model = await ShellModel.launch(store: store, manager: keys)
+    let status = StatusBarController(model: model, keys: keys)
+    defer { status.shutdown() }
+    let coordinator = model.translationCoordinator
+    func task(_ name: String) -> Task<Void, Never>? {
+        Mirror(reflecting: coordinator).descendant(name) as? Task<Void, Never>
+    }
+    #expect(task("observer") != nil)
+    // 在主线程让出执行权前取消，避免测试请求屏幕录制权限或读取真实选区。
+    for action in actions {
+        keys.onTransition(action, false)
+        #expect(task("launch") == nil)
+        keys.onTransition(action, true)
+        #expect(task("launch") != nil)
+        coordinator.dismiss()
+    }
+    model.setModule(.translation, enabled: false)
+    #expect(task("observer") == nil)
+    for action in actions { keys.onTransition(action, true) }
+    #expect(task("launch") == nil)
+    await model.drainSettingsChanges()
+    #expect(await !model.lifecycle.state.enabled.contains(.translation))
+    model.setModule(.translation, enabled: true)
+    await model.drainSettingsChanges()
+    #expect(await model.lifecycle.state.enabled.contains(.translation))
+    #expect(task("observer") != nil)
+
+    await model.lifecycle.markVerifiedActive()
+    let operation = await model.lifecycle.beginOperation(module: .translation, configRevision: 0)
+    let token = try #require(operation)
+    document.translationPreferences.targetLanguage = "英语"
+    try await store.save(document)
+    func expectRevision(_ revision: UInt64) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            if await model.lifecycle.state.configRevisions[.translation] == revision { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("翻译配置修订号未更新至 \(revision)")
+    }
+    try await expectRevision(1)
+    #expect(await !model.lifecycle.validateCommit(token: token))
+    try await store.upsertProfile(.localTemplate(), role: .translate)
+    try await expectRevision(2)
+    let cleaner = try #require(model.cleaner)
+    let plan = try await cleaner.plan([.backups])
+    let observer = try #require(task("observer"))
+    #expect(await model.clean(plan).isEmpty)
+    #expect(observer.isCancelled)
+    #expect(task("observer") != nil)
+    keys.onTransition(.selectionTranslate, true)
+    await model.terminate()
+    #expect(task("launch") == nil)
+    #expect(task("observer") == nil)
+    keys.onTransition(.ocrTranslate, true)
+    #expect(task("launch") == nil)
+}

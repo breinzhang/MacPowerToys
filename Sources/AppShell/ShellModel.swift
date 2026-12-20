@@ -5,6 +5,7 @@ import MacPowerToysInputMethod
 import MacPowerToysMonitor
 import MacPowerToysPomodoro
 import MacPowerToysRecording
+import MacPowerToysTranslation
 import Synchronization
 
 // PomodoroModel accepts UserDefaults. Keep its switch in memory with settings.json as the sole persistent store.
@@ -77,6 +78,7 @@ final class ShellModel {
     private(set) var observer: SystemLifecycleObserver?
     let settingsStore: SettingsStore
     let credentialStore = KeychainCredentialStore()
+    let translationCoordinator: TranslationCoordinator
     let monitorModel: MonitorModel
     private(set) var pomodoroModel: PomodoroModel?
     private(set) var document = AppSettingsDocument()
@@ -122,6 +124,7 @@ final class ShellModel {
         if let document {
             model.document = document
             model.watchSettings()
+            if state.enabled.contains(.translation) { model.translationCoordinator.start() }
             await model.openPomodoro()
             if state.enabled.contains(.recording) { await model.recordingController.discoverRecovery() }
         }
@@ -211,10 +214,14 @@ final class ShellModel {
     func clean(_ plan: CleanupPlan) async -> [String] {
         guard let cleaner, !cleaning else { return ["无法开始清理。"] }
         cleaning = true
+        translationCoordinator.stop()
         switchingService.stop()
         defer {
             cleaning = false
-            if !suppressWrites { switchingService.start() }
+            if !suppressWrites {
+                switchingService.start()
+                if state.enabled.contains(.translation) { translationCoordinator.start() }
+            }
         }
         if plan.selected.contains(.settings) {
             inputSubscription?.cancel()
@@ -240,6 +247,7 @@ final class ShellModel {
 
     func terminate() async {
         suppressWrites = true
+        translationCoordinator.stop()
         stopInputMethod()
         subscription?.cancel()
         observer?.stop()
@@ -280,6 +288,7 @@ final class ShellModel {
     }
 
     isolated deinit {
+        translationCoordinator.stop()
         settingsEvents?.cancel()
         timerUpdates?.cancel()
         subscription?.cancel()
@@ -292,6 +301,7 @@ final class ShellModel {
         self.state = state
         self.manager = manager
         lifecycle = LifecycleCoordinator(enabled: state.enabled)
+        translationCoordinator = TranslationCoordinator(lifecycle: lifecycle, store: store, credentials: credentialStore)
         monitorModel = MonitorModel(lifecycle: lifecycle)
         switchingService = InputMethodSwitchingService(controller: inputMethodRulesController, lifecycle: lifecycle)
         for action in HotkeyAction.allCases where state.enabled.contains(action.module) {
@@ -358,37 +368,39 @@ final class ShellModel {
                 _ = try await settingsStore.updatePreferences { $0.recordingPreferences = preferences }
             } catch {
                 self?.error = "录音设置保存失败。"
-                await self?.refreshRecordingSettings()
+                await self?.refreshServiceSettings()
             }
         }
     }
 
-    // RecordingController reads synchronously. Track atomic replacements made by the AI settings views.
     private func watchSettings() {
         let fd = open(settingsStore.fileURL.deletingLastPathComponent().path, O_EVTONLY)
         guard fd >= 0 else { return }
         let events = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
         events.setCancelHandler { close(fd) }
         events.setEventHandler { [weak self] in
-            Task { @MainActor in await self?.refreshRecordingSettings() }
+            Task { @MainActor in await self?.refreshServiceSettings() }
         }
         settingsEvents = events
         events.resume()
     }
 
-    func refreshRecordingSettings() async {
+    func refreshServiceSettings() async {
         guard !suppressWrites, case .loaded(let latest) = await settingsStore.load() else { return }
-        let changed = [AIServiceRole.recordingASR, .recordingPolish].contains {
+        let translationChanged = latest.translationPreferences != document.translationPreferences
+            || latest.aiServices[.translate] != document.aiServices[.translate]
+        let recordingChanged = [AIServiceRole.recordingASR, .recordingPolish].contains {
             latest.aiServices[$0] != document.aiServices[$0]
         }
         document = latest
-        if changed { _ = await lifecycle.bumpConfigRevision(for: .recording) }
+        if translationChanged { _ = await lifecycle.bumpConfigRevision(for: .translation) }
+        if recordingChanged { _ = await lifecycle.bumpConfigRevision(for: .recording) }
     }
 
     func toggleRecording() async {
         guard state.enabled.contains(.recording), !suppressWrites else { return }
         await drainSettingsChanges()
-        await refreshRecordingSettings()
+        await refreshServiceSettings()
         await recordingController.toggle()
     }
 
@@ -414,6 +426,10 @@ final class ShellModel {
             state.enabled.insert(module)
         } else {
             state.enabled.remove(module)
+        }
+        if module == .translation {
+            if enabled && !cleaning { translationCoordinator.start() }
+            else { translationCoordinator.stop() }
         }
         error = nil
         persist(module: module)

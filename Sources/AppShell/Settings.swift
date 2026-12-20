@@ -137,7 +137,7 @@ struct SettingsRootView: View {
                 Section("AI 服务配置") {
                     Button("配置识别与润色…") { showingRecordingAI = true }
                         .sheet(isPresented: $showingRecordingAI, onDismiss: {
-                            Task { await model.refreshRecordingSettings() }
+                            Task { await model.refreshServiceSettings() }
                         }) {
                             VStack {
                                 DualRoleAISettingsView(feature: .recording, store: model.settingsStore,
