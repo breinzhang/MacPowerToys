@@ -9,7 +9,7 @@ public enum CleanupTarget: String, CaseIterable, Sendable {
     var filename: String {
         switch self {
         case .settings: "settings.json"
-        case .pomodoro: "pomodoro-state.json"
+        case .pomodoro: "pomodoro.json"
         case .backups: "backups"
         }
     }

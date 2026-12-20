@@ -1,4 +1,8 @@
 import AppKit
+import SwiftUI
+import AVFoundation
+@testable import MacPowerToysPomodoro
+import MacPowerToysRecording
 import Carbon
 import Testing
 import MacPowerToysCore
@@ -47,99 +51,233 @@ import MacPowerToysCore
     #expect(!panel.canBecomeMain)
 }
 
-@MainActor @Test func statusItemsAndPanels() async throws {
-    _ = NSApplication.shared
-    let keys = CarbonHotkeyManager()
-    var state = AppShellState()
-    state.enabled = [.monitor, .pomodoro]
-    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: root))
-    let status = StatusBarController(model: model, keys: keys)
-    defer { status.shutdown() }
-    let button = try #require(status.primary.button)
-    #expect(button.image?.isTemplate == true)
-    #expect(status.timeItem == nil)
-    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    button.performClick(nil)
-    #expect(status.panel.isVisible)
-    #expect(status.panel.frame.width > 300)
-    #expect(!status.panel.isKeyWindow)
-    let runningHeight = status.panel.frame.height
-    button.performClick(nil)
-    #expect(!status.panel.isVisible)
-    model.setModule(.monitor, enabled: false)
-    model.preview(true)
-    let timer = try #require(status.timeItem?.button)
-    #expect(timer.title == "25:00")
-    button.performClick(nil)
-    #expect(status.panel.frame.height < runningHeight)
-    timer.performClick(nil)
-    #expect(status.panel.isVisible)
-    #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
-    model.setModule(.pomodoro, enabled: false)
-    #expect(status.timeItem == nil)
-    #expect(!status.panel.isVisible)
-    #expect(status.primary.button === button)
-    #expect(model.state.remainingSeconds == 1500)
-    model.setModule(.pomodoro, enabled: true)
-    #expect(status.timeItem?.button?.title == "25:00")
-    await model.terminate()
-}
+@Suite(.serialized) @MainActor
+struct WindowIntegrationTests {
+    @Observable final class Layout { var expanded = true }
+    @Test func statusItemsAndPanels() async {
+        _ = await #expect(processExitsWith: .exitCode(42)) {
+            try await WindowIntegrationTests.checkStatusItems()
+            exit(42)
+        }
+    }
 
-@MainActor @Test func panelTracksContentSize() async throws {
-    _ = NSApplication.shared
-    let keys = CarbonHotkeyManager()
-    var state = AppShellState()
-    state.enabled = [.monitor, .pomodoro]
-    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: root))
-    let status = StatusBarController(model: model, keys: keys)
-    defer { status.shutdown() }
-    let button = try #require(status.primary.button)
-    button.performClick(nil)
-    let panel = status.panel
-    let expanded = panel.frame
-    let bounds = try #require(panel.screen?.visibleFrame)
-    for enabled in [false, true] {
-        let previous = panel.frame.height
-        model.setModule(.monitor, enabled: enabled)
+    private static func checkStatusItems() async throws {
+        _ = NSApplication.shared
+        let keys = CarbonHotkeyManager()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(directory: root)
+        guard case .loaded(var document) = await store.load() else { throw SettingsError.storage }
+        document.modules = document.modules.mapValues { _ in false }
+        document.modules[.monitor] = true
+        document.modules[.pomodoro] = true
+        try await store.save(document)
+        var snapshot = PomodoroSnapshot()
+        snapshot.state = .paused
+        snapshot.durationMs = 1_500_000
+        snapshot.remainingMs = 1_500_000
+        snapshot.cycleTarget = 4
+        try SnapshotFile(directory: root).save(snapshot)
+        let model = await ShellModel.launch(store: store, manager: keys)
+        let status = StatusBarController(model: model, keys: keys)
+        defer { status.shutdown() }
+        let button = try #require(status.primary.button)
+        try #require(button.image?.isTemplate == true)
+        try #require(status.timeItem != nil)
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        button.performClick(nil)
+        try #require(status.panel.isVisible)
+        try #require(status.panel.frame.width > 300)
+        try #require(!status.panel.isKeyWindow)
+        try #require(Mirror(reflecting: model.monitorModel).descendant("_menu") as? Bool == true)
+        button.performClick(nil)
+        try #require(!status.panel.isVisible)
+        model.setModule(.monitor, enabled: false)
+        try #require(Mirror(reflecting: model.monitorModel).descendant("_menu") as? Bool == false)
+        let timer = try #require(status.timeItem?.button)
+        try #require(timer.title == "25:00")
+        button.performClick(nil)
+        try #require(status.panel.isVisible)
+        timer.performClick(nil)
+        try #require(status.hud.isVisible)
+        try #require(status.hud.canBecomeKey)
+        try #require(status.hud.frame.size == CGSize(width: 344, height: 178))
+        try #require(!status.panel.isVisible)
+        try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+        model.setModule(.pomodoro, enabled: false)
+        try #require(status.timeItem == nil)
+        try #require(!status.panel.isVisible)
+        try #require(!status.hud.isVisible)
+        try #require(status.primary.button === button)
+        try #require(model.state.remainingSeconds == 1500)
+        model.setModule(.pomodoro, enabled: true)
+        try #require(status.timeItem?.button?.title == "25:00")
+        await model.terminate()
+    }
+
+    @Test func panelTracksContentSize() async throws {
+        _ = NSApplication.shared
+        struct Content: View {
+            let layout: Layout
+            var body: some View {
+                Color.clear.frame(width: 364, height: layout.expanded ? 420 : 180)
+            }
+        }
+        let layout = Layout()
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let panel = NonActivatingPanel()
+        defer {
+            panel.orderOut(nil)
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        panel.present(Content(layout: layout), under: try #require(item.button))
+        let expanded = panel.frame
+        let bounds = try #require(panel.screen?.visibleFrame)
+        for enabled in [false, true] {
+            let previous = panel.frame.height
+            layout.expanded = enabled
+            let deadline = ContinuousClock.now + .seconds(2)
+            while panel.frame.height == previous && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(panel.isVisible)
+            #expect(panel.frame.maxY == expanded.maxY, "原始 \(expanded) 当前 \(panel.frame) 屏幕 \(bounds)")
+            #expect(bounds.contains(panel.frame))
+            if enabled {
+                #expect(panel.frame.height == expanded.height)
+            } else {
+                #expect(panel.frame.height < expanded.height)
+            }
+        }
+    }
+
+    @Test func moduleAssembly() async {
+        _ = await #expect(processExitsWith: .exitCode(42)) {
+            try await WindowIntegrationTests.checkAssembly()
+            exit(42)
+        }
+    }
+
+    private static func checkAssembly() async throws {
+        _ = NSApplication.shared
+        let path = try #require(realpath(URL.temporaryDirectory.path, nil))
+        defer { free(path) }
+        let root = URL(fileURLWithPath: String(cString: path)).appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(directory: root)
+        guard case .loaded(var document) = await store.load() else { throw SettingsError.storage }
+        document.modules = document.modules.mapValues { _ in false }
+        document.modules[.recording] = true
+        document.modules[.pomodoro] = true
+        document.hotkeys[.recording]?.enabled = false
+        document.recordingPreferences.audioDirectoryBookmarkBase64 =
+            try root.bookmarkData(options: .withSecurityScope).base64EncodedString()
+        document.recordingPreferences.audioDirectoryDisplayPath = root.path
+        document.pomodoroPreferences.showCountdown = false
+        try await store.save(document)
+        let id = UUID().uuidString
+        let folder = root.appending(path: ".MacPowerToys-" + id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let audio = folder.appending(path: id + "-0.caf")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let file = try AVAudioFile(forWriting: audio, settings: format.settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160))
+        buffer.frameLength = 160
+        try file.write(from: buffer)
+        file.close()
+        let keys = CarbonHotkeyManager()
+        defer { keys.shutdown() }
+        let model = await ShellModel.launch(store: store, manager: keys)
+        try #require(model.recordingController.phase == .recover)
+        let status = StatusBarController(model: model, keys: keys)
+        defer { status.shutdown() }
+        let timer = try #require(model.pomodoroModel)
+        try #require(!timer.showCountdown)
+        timer.setCountdown(true)
+        var preferences = timer.display.preferences
+        preferences.focusMinutes = 35
+        await timer.update(preferences, save: model.savePomodoro)
+        var recording = document.recordingPreferences
+        recording.outputMode = .clipboard
+        model.saveRecording(recording)
+        await model.drainSettingsChanges()
+        let settings = SettingsRootView(model: model)
+        for section in SettingsSection.allCases {
+            model.section = section
+            let host = NSHostingView(rootView: settings.detail(section))
+            try #require(host.fittingSize.width.isFinite)
+        }
         let deadline = ContinuousClock.now + .seconds(2)
-        while panel.frame.height == previous && ContinuousClock.now < deadline {
+        while (!model.document.pomodoroPreferences.showCountdown || !status.recordingPanel.isVisible)
+                && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(status.recordingPanel.isVisible)
+        status.primary.button?.performClick(nil)
+        status.primary.button?.performClick(nil)
+        try #require(status.recordingPanel.isVisible)
+        guard case .loaded(let saved) = await store.load() else { throw SettingsError.storage }
+        try #require(saved.pomodoroPreferences.showCountdown)
+        try #require(saved.pomodoroPreferences.focusMinutes == 35)
+        try #require(saved.recordingPreferences == recording)
+        let revisions = await model.lifecycle.state.configRevisions
+        try #require(revisions[.recording] == 1)
+        try #require(revisions[.pomodoro, default: 0] == 0)
+        let profile = AIServiceProfile.localTemplate()
+        try await store.upsertProfile(profile, role: .recordingASR)
+        let limit = ContinuousClock.now + .seconds(2)
+        while await model.lifecycle.state.configRevisions[.recording] == 1, ContinuousClock.now < limit {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(panel.isVisible)
-        #expect(panel.frame.maxY == expanded.maxY, "原始 \(expanded) 当前 \(panel.frame) 屏幕 \(bounds)")
-        #expect(bounds.contains(panel.frame))
-        if enabled {
-            #expect(panel.frame.height == expanded.height)
-        } else {
-            #expect(panel.frame.height < expanded.height)
+        try #require(await model.lifecycle.state.configRevisions[.recording] == 2)
+        try #require(model.document.aiServices[.recordingASR]?.profiles.first?.id == profile.id)
+        let cleaner = try #require(model.cleaner)
+        let plan = try await cleaner.plan([.pomodoro])
+        await timer.session.refreshDay(.distantPast)
+        try #require(FileManager.default.fileExists(atPath: plan.path(.pomodoro).path))
+        try #require(await model.clean(plan).isEmpty)
+        try #require(model.pomodoroModel == nil)
+        await model.terminate()
+        try #require(!FileManager.default.fileExists(atPath: root.appending(path: "pomodoro.json").path))
+        try #require(FileManager.default.fileExists(atPath: audio.path))
+    }
+
+    // Closing the last regular window can stop the SwiftPM helper's main run loop.
+    @Test func lastWindowRestoresAccessoryPolicy() async {
+        _ = await #expect(processExitsWith: .exitCode(42)) {
+            await MainActor.run {
+                let application = NSApplication.shared
+                let keys = CarbonHotkeyManager()
+                var state = AppShellState()
+                state.enabled = [.monitor]
+                let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: .temporaryDirectory))
+                let status = StatusBarController(model: model, keys: keys)
+                status.showProcesses()
+                guard status.processes.isVisible, application.activationPolicy() == .regular,
+                      Mirror(reflecting: model.monitorModel).descendant("_window") as? Bool == true else { exit(1) }
+                let button = status.primary.button!
+                button.performClick(nil)
+                guard status.panel.isVisible else { exit(2) }
+                button.performClick(nil)
+                status.processes.close()
+                guard application.activationPolicy() == .accessory,
+                      Mirror(reflecting: model.monitorModel).descendant("_window") as? Bool == false else { exit(3) }
+                let coordinator = AccessoryDockCoordinator()
+                let windows = (0..<2).map { _ in
+                    let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 200, height: 100),
+                                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    return window
+                }
+                for window in windows { coordinator.present(window) }
+                windows[0].close()
+                guard application.activationPolicy() == .regular else { exit(4) }
+                windows[1].close()
+                guard application.activationPolicy() == .accessory else { exit(5) }
+                status.shutdown()
+                exit(42)
+            }
         }
     }
-    await model.terminate()
-}
-
-@MainActor @Test func lastWindowRestoresAccessoryPolicy() {
-    let application = NSApplication.shared
-    let original = application.activationPolicy()
-    defer {
-        if application.activationPolicy() != original { application.setActivationPolicy(original) }
-    }
-    let coordinator = AccessoryDockCoordinator()
-    let windows = (0..<2).map { _ in
-        let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 200, height: 100),
-                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        return window
-    }
-    for window in windows { coordinator.present(window) }
-    #expect(application.activationPolicy() == .regular)
-    windows[0].close()
-    #expect(application.activationPolicy() == .regular)
-    windows[1].close()
-    #expect(application.activationPolicy() == .accessory)
 }
 
 @MainActor @Test func deinitReleasesHotkey() throws {

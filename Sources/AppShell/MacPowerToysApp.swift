@@ -64,19 +64,19 @@ final class MacPowerToysApp: NSObject, NSApplicationDelegate {
         guard !terminating else { return .terminateLater }
         terminating = true
         let start = ContinuousClock.now
-        var replied = false
         let timeout = Task {
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            guard !replied else { return }
-            replied = true
             AppLogger(.lifecycle, .shutdown, .timeout, since: start).record()
-            sender.reply(toApplicationShouldTerminate: true)
         }
         Task {
-            await startup.value.terminate()
-            guard !replied else { return }
-            replied = true
+            let model = await startup.value
+            await model.terminate()
             timeout.cancel()
+            if let failure = model.shutdownFailure {
+                let alert = NSAlert()
+                alert.messageText = failure
+                alert.runModal()
+            }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
