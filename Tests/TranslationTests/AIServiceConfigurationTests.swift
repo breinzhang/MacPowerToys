@@ -4,7 +4,7 @@ import Testing
 import MacPowerToysCore
 @testable import MacPowerToysTranslation
 
-private struct DirectoryCredentials: CredentialStoreProtocol {
+struct DirectoryCredentials: CredentialStoreProtocol {
     let root: URL
 
     private func directory(_ role: AIServiceRole) -> URL { root.appending(path: role.rawValue) }
