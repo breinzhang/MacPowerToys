@@ -225,6 +225,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
     }
 
     func shutdown() {
+        model.cancelDictation()
         dismiss()
         model.onChange = nil
         model.openRecordingSettings = nil

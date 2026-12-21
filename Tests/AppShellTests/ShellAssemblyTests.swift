@@ -307,3 +307,31 @@ func shellCleanup(_ mode: String) async throws {
     #expect(await model.lifecycle.state.configRevisions[.dictation] == 2)
     await model.terminate()
 }
+
+@MainActor @Test func dictationHotkeySafety() async throws {
+    _ = NSApplication.shared
+    let manager = CarbonHotkeyManager()
+    var state = AppShellState()
+    state.enabled = [.dictation]
+    let store = SettingsStore(directory: URL.temporaryDirectory.appending(path: UUID().uuidString))
+    let model = ShellModel(state: state, manager: manager, store: store)
+    let controller = StatusBarController(model: model, keys: manager)
+    defer { controller.shutdown() }
+    let clipboard = NSPasteboard.general.changeCount
+    let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    manager.onTransition(.dictation, true)
+    #expect(!model.dictationActive)
+    manager.onTransition(.dictation, false)
+    if !AXIsProcessTrusted() {
+        await model.verifySession()
+        manager.onTransition(.dictation, true)
+        #expect(model.error?.contains("辅助功能") == true)
+        #expect(!model.dictationActive)
+        manager.onTransition(.dictation, false)
+    }
+    await model.terminate()
+    manager.onTransition(.dictation, true)
+    #expect(!model.dictationActive)
+    #expect(NSPasteboard.general.changeCount == clipboard)
+    #expect(AVCaptureDevice.authorizationStatus(for: .audio) == microphone)
+}

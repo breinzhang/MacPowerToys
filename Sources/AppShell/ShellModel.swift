@@ -1,3 +1,4 @@
+import Carbon
 import MacPowerToysDictation
 import OSLog
 import SwiftUI
@@ -85,7 +86,10 @@ final class ShellModel {
     private(set) var pomodoroModel: PomodoroModel?
     private(set) var document = AppSettingsDocument()
     var section: SettingsSection? = .general
-    var dictationTarget: (() -> (target: any TextInsertionTargetProtocol, screen: NSScreen)?)?
+    @ObservationIgnored private var dictationSuspended = true
+    @ObservationIgnored private var dictationMonitors: [Any] = []
+    @ObservationIgnored private var heldKeys: Task<Void, Never>?
+    var dictationActive: Bool { dictationStart != nil || dictationSession != nil }
     @ObservationIgnored private var dictationStart: Task<Void, Never>?
     @ObservationIgnored private var dictationSession: DictationSession?
     var openRecordingSettings: (() -> Void)?
@@ -159,6 +163,10 @@ final class ShellModel {
         model.subscription = Task { [weak model] in
             for await state in states {
                 guard let model, !Task.isCancelled else { return }
+                model.dictationSuspended = !state.suspensionReasons.isEmpty || state.revoked.contains(.dictation)
+                if model.dictationSuspended {
+                    model.cancelDictation()
+                }
                 if state.suspensionReasons == [.uncertain], state.pendingMicrophoneInvalidations == 0 {
                     await model.verifySession()
                 }
@@ -209,6 +217,8 @@ final class ShellModel {
               session[kCGSessionLoginDoneKey] as? Bool == true,
               session["CGSSessionScreenIsLocked"] as? Bool != true else { return }
         await lifecycle.markVerifiedActive()
+        let current = await lifecycle.state
+        dictationSuspended = !current.suspensionReasons.isEmpty || current.revoked.contains(.dictation)
     }
 
     func refreshPermissions() async {
@@ -295,6 +305,7 @@ final class ShellModel {
     }
 
     isolated deinit {
+        cancelDictation()
         translationCoordinator.stop()
         settingsEvents?.cancel()
         timerUpdates?.cancel()
@@ -431,27 +442,50 @@ final class ShellModel {
         guard state.enabled.contains(.dictation), !cleaning, !suppressWrites, readOnlyMessage == nil,
               dictationStart == nil, dictationSession == nil else { return }
         let logger = Logger(subsystem: AppIdentity.bundleIdentifier, category: "dictation")
-        guard let destination = dictationTarget?() else {
+        guard let combo = state.hotkeys[.dictation], combo.enabled else { return }
+        guard !dictationSuspended else { return }
+        let destination: AXTextInsertionTarget
+        do {
+            destination = try AXTextInsertionTarget.bindFocused()
+        } catch AXInsertionError.permissionDenied {
+            error = "语音输入需要辅助功能权限，请在系统设置的隐私与安全性中授权。"
+            logger.notice("eventCode=accessibilityPermissionDenied")
+            return
+        } catch {
             logger.notice("eventCode=targetUnavailable")
             return
         }
+        monitorDictation(combo)
         dictationStart = Task { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { dictationStart = nil } }
+            defer {
+                if !Task.isCancelled {
+                    dictationStart = nil
+                    if dictationSession == nil { stopDictationMonitors() }
+                }
+            }
+            let initial = await lifecycle.state
+            guard !Task.isCancelled, initial.suspensionReasons.isEmpty, initial.enabled.contains(.dictation),
+                  !initial.revoked.contains(.dictation) else { return }
             await drainSettingsChanges()
             guard !Task.isCancelled, !suppressWrites, case .loaded(let latest) = await settingsStore.load() else {
                 return
             }
             await applyServiceSettings(latest)
-            let revision = await lifecycle.state.configRevisions[.dictation, default: 0]
+            let current = await lifecycle.state
+            guard current.generation == initial.generation, current.suspensionReasons.isEmpty else { return }
+            let revision = current.configRevisions[.dictation, default: 0]
             guard !Task.isCancelled, state.enabled.contains(.dictation), !cleaning, !suppressWrites else { return }
             do {
                 let session = try DictationSession(
-                    lifecycle: lifecycle, target: destination.target, settings: document,
+                    lifecycle: lifecycle, target: destination, settings: document,
                     credentials: credentialStore, configRevision: revision,
                     polish: document.dictationPreferences.polishEnabled)
                 dictationSession = session
-                session.onFinish = { [weak self] _ in self?.dictationSession = nil }
+                session.onFinish = { [weak self] _ in
+                    self?.dictationSession = nil
+                    self?.stopDictationMonitors()
+                }
                 await session.keyDown(screen: destination.screen)
             } catch {
                 logger.notice("eventCode=sessionUnavailable")
@@ -459,13 +493,48 @@ final class ShellModel {
         }
     }
 
-    private func cancelDictation() {
+    private func monitorDictation(_ combo: KeyCombo) {
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard event.keyCode == kVK_Escape, let self, dictationActive else { return event }
+            cancelDictation()
+            return nil
+        }) { dictationMonitors.append(local) }
+        let edits: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let external = NSEvent.addGlobalMonitorForEvents(matching: edits, handler: { [weak self] event in
+            guard let self, dictationActive else { return }
+            if event.type == .keyDown, event.keyCode == combo.keyCode, event.isARepeat { return }
+            cancelDictation()
+        }) { dictationMonitors.append(external) }
+        heldKeys = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                guard CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(truncatingIfNeeded: combo.keyCode)),
+                      GetCurrentKeyModifiers() & combo.carbonModifiers == combo.carbonModifiers else {
+                    self?.releaseDictation()
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopDictationMonitors() {
+        heldKeys?.cancel()
+        heldKeys = nil
+        dictationMonitors.forEach(NSEvent.removeMonitor)
+        dictationMonitors.removeAll()
+    }
+
+    func cancelDictation() {
+        stopDictationMonitors()
         dictationStart?.cancel()
         dictationStart = nil
         dictationSession?.cancel()
     }
 
     func releaseDictation() {
+        heldKeys?.cancel()
+        heldKeys = nil
+        if dictationSession == nil { stopDictationMonitors() }
         dictationStart?.cancel()
         dictationStart = nil
         dictationSession?.keyUp()
@@ -484,6 +553,7 @@ final class ShellModel {
             enqueueInputMethodSync(requested: enabled)
             return
         }
+        if module == .dictation && !enabled { cancelDictation() }
         let actions = HotkeyAction.allCases.filter { $0.module == module }
         do {
             for action in actions {
@@ -501,7 +571,6 @@ final class ShellModel {
         } else {
             state.enabled.remove(module)
         }
-        if module == .dictation && !enabled { cancelDictation() }
         if module == .translation {
             if enabled && !cleaning { translationCoordinator.start() }
             else { translationCoordinator.stop() }
