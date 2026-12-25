@@ -137,7 +137,7 @@ public struct PomodoroSettingsView: View {
           "每完成 \(p.longBreakInterval) 次专注后长休", value: binding(\.longBreakInterval), in: 1...12)
       }.disabled(saving)
       Section("显示与提醒") {
-        Toggle("显示菜单栏倒计时", isOn: Binding(get: { model.showCountdown }, set: model.setCountdown))
+        Toggle("显示菜单栏倒计时", isOn: Binding(get: { model.showCountdown }, set: { model.setCountdown($0) }))
         Toggle("系统提醒", isOn: binding(\.notificationsEnabled)).disabled(saving)
         if model.notificationUnavailable {
           Link(

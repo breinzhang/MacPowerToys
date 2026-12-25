@@ -36,9 +36,12 @@ import Testing
     #expect(first.topProcesses.count == 10 && first.topProcesses.allSatisfy { $0.cpu.number == nil })
     try await Task.sleep(for: .seconds(1))
     let sample = try #require(await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token))
-    let gpu = try #require(sample.system.gpu.number)
-    print("GPU=\(gpu)% rows=\(sample.rows.count)")
-    #expect((0...100).contains(gpu))
+    if let gpu = sample.system.gpu.number {
+        print("GPU=\(gpu)% rows=\(sample.rows.count)")
+        #expect((0...100).contains(gpu))
+    } else {
+        #expect(ProcessInfo.processInfo.environment["CI"] != nil)
+    }
     #expect(sample.system.cpu.number != nil && sample.system.memory.number != nil)
     #expect(first.coverage == 0)
     let estimates = sample.rows.compactMap { $0.estimatedGPU.number }
@@ -154,7 +157,7 @@ private func disposableApp(id: String, url: URL) async throws -> NSRunningApplic
     func choose() async throws {
         for _ in 0..<60 {
             model.select(.stable(key))
-            if model.canRequest { return }
+            if model.canRequest, model.selected?.target?.app == app { return }
             try await Task.sleep(for: .milliseconds(100))
         }
         Issue.record("无法选中测试应用 \(model.selected?.restriction ?? model.status)")

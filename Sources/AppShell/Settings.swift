@@ -136,13 +136,13 @@ struct SettingsRootView: View {
                 enabled: Binding(get: { model.state.enabled.contains(.dictation) },
                                  set: { model.setModule(.dictation, enabled: $0) }),
                 polish: Binding(get: { model.document.dictationPreferences.polishEnabled },
-                                set: model.saveDictationPolish)
+                                set: { model.saveDictationPolish($0) })
             ) {
                 serviceSettings(.dictation)
             }
         case .recording:
             RecordingSettingsView(preferences: Binding(get: { model.document.recordingPreferences },
-                                                       set: model.saveRecording)) {
+                                                       set: { model.saveRecording($0) })) {
                 serviceSettings(.recording)
             }
         case .pomodoro:
