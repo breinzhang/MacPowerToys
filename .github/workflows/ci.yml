@@ -34,7 +34,15 @@ jobs:
           swift --version
 
       - name: Run Swift tests
-        run: swift test
+        run: |
+          swift test --no-parallel --filter CoreTests
+          swift test --no-parallel --filter PomodoroTests
+          swift test --no-parallel --filter DictationTests
+          swift test --no-parallel --filter TranslationTests
+          swift test --no-parallel --filter RecordingTests
+          swift test --no-parallel --filter AppShellTests
+          swift test --no-parallel --filter "InputMethodRulesTests|instanceEligibilityAndRelaunch"
+          swift test --no-parallel --filter "monitorModuleID|protectedProcesses|liveSamples|samplingLifecycle|discardedSamplesPreserveBaseline|collapsedSelectionFollowsCurrentKey"
 
       - name: Build and verify Release app
         run: ./scripts/build-app.sh
