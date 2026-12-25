@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 xcodebuild -project MacPowerToys.xcodeproj -scheme MacPowerToys -configuration Release \
     -sdk "$SDKROOT" -destination 'generic/platform=macOS' -derivedDataPath build \

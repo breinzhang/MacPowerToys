@@ -4,7 +4,7 @@ set -euo pipefail
 mkdir -p "$1"
 output=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export HOMEBREW_NO_AUTO_UPDATE=1
 exec /usr/bin/python3 -u - "$output" <<'PY'
 import datetime
