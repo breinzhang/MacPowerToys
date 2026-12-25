@@ -2,6 +2,10 @@ import AppKit
 import MacPowerToysCore
 import SwiftUI
 
+private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 private final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { acceptsInput }
     var acceptsInput = false
@@ -24,18 +28,26 @@ private struct Toolbar: View {
     let session: TranslationSession
     var body: some View {
         HStack(spacing: 4) {
-            Button(action: session.translate) { Image(systemName: "translate").frame(width: 28, height: 24) }
-                .accessibilityLabel("翻译")
-            Button(action: session.cancel) { Image(systemName: "xmark").frame(width: 28, height: 24) }
-                .accessibilityLabel("取消")
+            Button(action: session.translate) {
+                Image(systemName: "translate").frame(width: 28, height: 24).contentShape(Rectangle())
+            }
+            .accessibilityLabel("翻译")
+            .help("翻译")
+            Button(action: session.cancel) {
+                Image(systemName: "xmark").frame(width: 28, height: 24).contentShape(Rectangle())
+            }
+            .accessibilityLabel("取消")
+            .help("取消")
         }.buttonStyle(.borderless).frame(width: 80, height: 36).background(.regularMaterial, in: Capsule())
     }
 }
 
 private struct TranslationResult: View {
     @Bindable var session: TranslationSession
+    static let size = CGSize(width: 444, height: 402)
     static let languages = ["简体中文", "英语", "日语"]
     @State private var custom = false
+    @State private var editing = false
     var body: some View {
         let busy = session.phase == .translating
         VStack(alignment: .leading, spacing: 10) {
@@ -58,27 +70,59 @@ private struct TranslationResult: View {
                 Spacer()
                 Button("关闭", systemImage: "xmark", action: session.cancel).labelStyle(.iconOnly)
             }
-            Text("原文").font(.headline)
-            TextEditor(text: $session.source).accessibilityLabel("原文").disabled(busy).frame(height: 90)
+            Divider()
             HStack {
-                Text("译文").font(.headline)
-                if busy {
-                    ProgressView().controlSize(.small)
-                    Text("正在翻译…")
+                Text("原文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button(editing ? "完成编辑" : "编辑原文", systemImage: editing ? "checkmark" : "pencil") {
+                    editing.toggle()
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(busy)
+            }
+            Group {
+                if busy && session.source.isEmpty {
+                    ProgressView("正在读取原文…").controlSize(.small).frame(maxWidth: .infinity)
+                } else if !editing || busy {
+                    ScrollView {
+                        Text(session.source).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.padding(.horizontal, 5)
+                } else {
+                    TextEditor(text: $session.source).scrollContentBackground(.hidden).accessibilityLabel("原文")
                 }
             }
-            ScrollView {
-                Text(session.output).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            .font(.body).lineSpacing(4)
+            .frame(height: 99, alignment: .topLeading)
+            .padding(8)
+            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+            Text("译文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Group {
+                if busy {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(session.source.isEmpty ? "等待读取原文" : "正在翻译…").foregroundStyle(.secondary)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !session.output.isEmpty {
+                                Text(session.output).textSelection(.enabled).font(.body).lineSpacing(4)
+                            }
+                            if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }.frame(maxHeight: .infinity)
-            if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
+            Divider()
             HStack {
-                Button("取消", action: session.cancel)
                 Spacer()
                 Button("复制译文", action: session.copyTranslation).disabled(session.output.isEmpty)
                 Button(session.output.isEmpty ? "重试" : "重新翻译", action: session.retry).disabled(busy)
                     .keyboardShortcut(.defaultAction)
             }
-        }.padding().frame(width: 420, height: 380).background(
+        }
+        .onChange(of: busy) { if busy { editing = false } }
+        .padding(16).frame(width: Self.size.width, height: Self.size.height).background(
             .regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 }
@@ -227,6 +271,7 @@ final class SelectionCanvas: NSView {
     private var capture: Task<Void, Never>?
     private var region = false
     private var sourcePID: pid_t?
+    private var mouseDownPoint: CGPoint?
     public init(lifecycle: LifecycleCoordinator, store: SettingsStore, credentials: any CredentialStoreProtocol) {
         self.lifecycle = lifecycle
         session = TranslationSession(lifecycle: lifecycle, store: store, credentials: credentials)
@@ -272,34 +317,44 @@ final class SelectionCanvas: NSView {
         if let global { NSEvent.removeMonitor(global) }
         if let local { NSEvent.removeMonitor(local) }
         global = nil
+        mouseDownPoint = nil
         local = nil
     }
 
     private func installMonitors() {
         guard global == nil, local == nil else { return }
         global = NSEvent.addGlobalMonitorForEvents(matching: [
-            .leftMouseUp, .leftMouseDown, .rightMouseDown, .keyDown, .keyUp,
+            .leftMouseUp, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .otherMouseDown, .keyDown, .keyUp,
         ]) { [weak self] event in
             guard let self else { return }
             if event.type == .keyDown && event.keyCode == 53 {
                 self.dismiss()
                 return
             }
-            if self.showingTextResult { return }
-            if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                self.dismiss()
-                return
-            }
             if self.region { return }
-            if event.type == .leftMouseUp
-                || (event.type == .keyUp && event.modifierFlags.contains(.shift)
-                    && (123...126).contains(event.keyCode))
-            {
-                self.probe(explicit: false)
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                self.dismiss()
+                self.mouseDownPoint = event.type == .leftMouseDown ? NSEvent.mouseLocation : nil
+            case .leftMouseDragged:
+                if self.mouseDownPoint == nil { self.mouseDownPoint = NSEvent.mouseLocation }
+            case .leftMouseUp:
+                guard let start = self.mouseDownPoint else { return }
+                self.mouseDownPoint = nil
+                let end = NSEvent.mouseLocation
+                guard event.clickCount >= 2 || hypot(end.x - start.x, end.y - start.y) >= 3 else { return }
+                self.probe()
+            case .keyDown where self.session.phase == .textSelected:
+                if !(event.modifierFlags.contains(.shift) && (123...126).contains(event.keyCode)) {
+                    self.dismiss()
+                }
+            case .keyUp where event.modifierFlags.contains(.shift) && (123...126).contains(event.keyCode):
+                self.probe()
+            default: break
             }
         }
         local = NSEvent.addLocalMonitorForEvents(matching: [
-            .keyDown, .leftMouseDown, .leftMouseDragged, .scrollWheel,
+            .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel,
         ]) { [weak self] event in
             guard let self, self.region || self.floating != nil else { return event }
             if event.type == .keyDown && event.keyCode == 53 {
@@ -308,7 +363,7 @@ final class SelectionCanvas: NSView {
             }
             if event.window === self.floating || self.canvases.contains(where: { $0 === event.window }) {
                 self.session.touch()
-            } else if event.type == .leftMouseDown && event.window?.level == .normal {
+            } else if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
                 self.dismiss()
             }
             return event
@@ -321,30 +376,36 @@ final class SelectionCanvas: NSView {
 
     @objc private func activated() {
         guard !showingTextResult else { return }
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID { dismiss() }
+        if sourcePID != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier != sourcePID { dismiss() }
     }
     @objc public func dismiss() {
         launch?.cancel()
         launch = nil
+        mouseDownPoint = nil
         session.cancel()
     }
 
-    public func showSelection() { probe(explicit: true) }
-    private func probe(explicit: Bool) {
+    private func probe() {
         dismiss()
         launch = Task { [weak self] in
-            if !explicit { do { try await Task.sleep(for: .milliseconds(180)) } catch { return } }
+            do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
             guard let self, !Task.isCancelled else { return }
-            if !explicit && !AXIsProcessTrusted() { return }
+            guard AXIsProcessTrusted() else { return }
             guard await session.begin(), !Task.isCancelled else { return }
             do {
-                let snapshot = try SelectionReader.probe()
+                let snapshot: SelectionReader.Snapshot
+                do { snapshot = try SelectionReader.probe() }
+                catch SelectionReader.Failure.unavailable {
+                    try await Task.sleep(for: .milliseconds(100))
+                    snapshot = try SelectionReader.probe()
+                }
+                guard !Task.isCancelled else { return }
                 sourcePID = snapshot.pid
                 session.stage(snapshot)
                 monitor()
             } catch {
+                guard !Task.isCancelled else { return }
                 session.cancel()
-                if explicit { hint("请按 ⌃⌥O 框选翻译") }
             }
         }
     }
@@ -421,11 +482,6 @@ final class SelectionCanvas: NSView {
                         dismiss()
                         return
                     }
-                } else if session.phase == .textSelected, let snapshot = session.selection,
-                    (try? SelectionReader.probe()) != snapshot
-                {
-                    dismiss()
-                    return
                 }
             }
         }
@@ -458,19 +514,25 @@ final class SelectionCanvas: NSView {
         }
     }
 
+    private func closeCanvases() {
+        capture?.cancel()
+        capture = nil
+        region = false
+        for panel in canvases {
+            panel.orderOut(nil)
+            panel.contentView = nil
+        }
+        canvases.removeAll()
+    }
+
     private func render() {
         if session.phase == .idle {
             clearFloating()
-            capture?.cancel()
-            region = false
+            closeCanvases()
             sourcePID = nil
-            for panel in canvases {
-                panel.orderOut(nil)
-                panel.contentView = nil
-            }
-            canvases = []
             return
         }
+        if region && session.phase == .translating { closeCanvases() }
         for panel in canvases {
             if let canvas = panel.contentView {
                 canvas.needsDisplay = true
@@ -485,20 +547,20 @@ final class SelectionCanvas: NSView {
             dismiss()
             return
         }
-        let size = result ? CGSize(width: 420, height: 380) : CGSize(width: 80, height: 36)
+        let size = result ? TranslationResult.size : CGSize(width: 80, height: 36)
         let frame = SelectionGeometry(screen: display.visibleFrame).panel(session.rect, size: size)
         let panel = OverlayPanel(frame, input: result)
         if region { panel.level = .screenSaver }
         if result {
-            panel.contentView = NSHostingView(rootView: TranslationResult(session: session))
+            panel.contentView = FirstMouseHostingView(rootView: TranslationResult(session: session))
         } else {
-            panel.contentView = NSHostingView(rootView: Toolbar(session: session))
+            panel.contentView = FirstMouseHostingView(rootView: Toolbar(session: session))
         }
         floating = panel
         panel.orderFrontRegardless()
     }
     private func area(_ display: NSScreen) -> CGFloat {
         let intersection = display.frame.intersection(session.rect)
-        return intersection.width * intersection.height
+        return intersection.isNull ? 0 : intersection.width * intersection.height
     }
 }

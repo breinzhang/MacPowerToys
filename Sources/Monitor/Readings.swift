@@ -19,8 +19,6 @@ public enum Reading: Equatable, Sendable {
     case value(Double, unit: String, source: String)
     case unavailable(MissingReason)
 
-    public static let processGPU = Self.unavailable(.unsupported("系统未开放公开逐进程 GPU 归因接口"))
-
     public var number: Double? {
         if case .value(let value, _, _) = self { return value }
         return nil
@@ -60,6 +58,15 @@ struct Identity: Equatable {
                              startUsec: info.pbi_start_tvusec, uid: info.pbi_uid)
         let name = withUnsafeBytes(of: info.pbi_name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return Self(key: key, realUID: info.pbi_ruid, parent: pid_t(info.pbi_ppid), name: name)
+    }
+
+    static func summary(_ pid: pid_t) -> (name: String, uid: uid_t)? {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size,
+              info.pbsi_pid == pid else { return nil }
+        let name = withUnsafeBytes(of: info.pbsi_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return name.isEmpty ? nil : (name, info.pbsi_uid)
     }
 
     static func path(_ pid: pid_t) -> String? {
@@ -177,5 +184,57 @@ struct HostCounters {
               let n = stats["Device Utilization %"] as? NSNumber, CFGetTypeID(n) == CFNumberGetTypeID(),
               (0...100).contains(n.doubleValue) else { return .unavailable(.failed) }
         return .value(n.doubleValue, unit: "%", source: "IOAccelerator · Device Utilization %")
+    }
+}
+
+struct ProcessGPUCounters {
+    private var clients: [UInt64: [UInt64]] = [:]
+
+    func estimate(after previous: Self?, interval: Duration?) -> Reading {
+        guard let previous, let interval, interval > .zero, clients.keys == previous.clients.keys else {
+            return .unavailable(.firstSample)
+        }
+        var elapsed = 0.0
+        for (id, times) in clients {
+            guard let old = previous.clients[id], old.count == times.count else { return .unavailable(.firstSample) }
+            for (current, prior) in zip(times, old) {
+                guard current >= prior else { return .unavailable(.firstSample) }
+                elapsed += Double(current - prior)
+            }
+        }
+        // 驱动累计时间按纳秒估算，并行队列的时间可能重叠。
+        let percent = elapsed / 1e9 / interval.secondsValue * 100
+        return .value(min(percent, 100), unit: "%", source: "AGX accumulatedGPUTime 估算")
+    }
+
+    static func read() -> [pid_t: Self] {
+        var devices: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &devices)
+                == KERN_SUCCESS else { return [:] }
+        defer { IOObjectRelease(devices) }
+        var result: [pid_t: Self] = [:]
+        while case let device = IOIteratorNext(devices), device != 0 {
+            defer { IOObjectRelease(device) }
+            var clients: io_iterator_t = 0
+            guard IORegistryEntryGetChildIterator(device, kIOServicePlane, &clients) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(clients) }
+            while case let client = IOIteratorNext(clients), client != 0 {
+                defer { IOObjectRelease(client) }
+                var id: UInt64 = 0
+                guard IOObjectConformsTo(client, "AGXDeviceUserClient") != 0,
+                      IORegistryEntryGetRegistryEntryID(client, &id) == KERN_SUCCESS,
+                      let usage = IORegistryEntryCreateCFProperty(client, "AppUsage" as CFString, nil, 0)?
+                        .takeRetainedValue() as? [[String: Any]],
+                      !usage.isEmpty,
+                      let creator = IORegistryEntryCreateCFProperty(client, "IOUserClientCreator" as CFString, nil, 0)?
+                        .takeRetainedValue() as? String,
+                      creator.hasPrefix("pid "), let pid = pid_t(creator.dropFirst(4).prefix(while: \.isNumber))
+                else { continue }
+                let times = usage.compactMap { $0["accumulatedGPUTime"] as? UInt64 }
+                guard times.count == usage.count else { continue }
+                result[pid, default: Self()].clients[id] = times
+            }
+        }
+        return result
     }
 }

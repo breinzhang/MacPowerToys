@@ -263,11 +263,16 @@ final class CaptureSink: Sendable {
         folder = try sink.prepare(access.url)
         self.engine = engine
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                          object: engine, queue: nil) { [weak self, sink] _ in
+                                                          object: engine, queue: nil) { @Sendable [weak self, sink] _ in
             sink.seal(interrupted: true)
             Task { @MainActor in self?.interrupt() }
         }
-        node.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self, sink] input, _ in
+        node.installTap(onBus: 0, bufferSize: 2048, format: format, block: audioTap)
+        try engine.start()
+    }
+
+    var audioTap: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void {
+        { @Sendable [weak self, sink] input, _ in
             let meter = sink.consume(input)
             Task { @MainActor in
                 guard let meter, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -277,7 +282,6 @@ final class CaptureSink: Sendable {
                 self?.update(meter.0, meter.1)
             }
         }
-        try engine.start()
     }
 
     func stop(interrupted: Bool) async -> (Int, RecordingError?) {

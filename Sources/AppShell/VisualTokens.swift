@@ -178,7 +178,11 @@ public struct TomatoMark: View {
 
 @MainActor
 enum BrandImages {
-    static let dock = render(AppDockIcon(side: 512), template: false)
+    static func dockArtwork(side: CGFloat) -> some View {
+        AppDockIcon(side: side * 0.805).frame(width: side, height: side)
+    }
+
+    static let dock = render(dockArtwork(side: 512), template: false)
     static var mark: NSImage? { render(MenuBarOctopusMark().frame(width: 22, height: 22), template: true) }
     static let tomato = render(TomatoMark(), template: false)
 

@@ -52,7 +52,7 @@ final class MacPowerToysApp: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = menu
         let keys = CarbonHotkeyManager()
         startup = Task {
-            let store = SettingsStore(credentials: KeychainCredentialStore())
+            let store = SettingsStore(credentials: LocalAPIKeyStore())
             let model = await ShellModel.launch(store: store, manager: keys)
             if !terminating { status = StatusBarController(model: model, keys: keys) }
             return model

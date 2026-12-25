@@ -17,8 +17,9 @@ final class AccessoryDockCoordinator: NSObject {
             NotificationCenter.default.addObserver(self, selector: #selector(closing),
                 name: NSWindow.willCloseNotification, object: window)
         }
-        NSApp.applicationIconImage = BrandImages.dock
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        NSApp.applicationIconImage = BrandImages.dock
+        NSApp.dockTile.display()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -223,10 +224,22 @@ private struct PermissionOverview: View {
         }
     }
 
+    private func row(_ title: String, _ kind: PermissionKind, pane: String) -> some View {
+        LabeledContent(title) {
+            Text(description(kind)).foregroundStyle(.secondary)
+            Link(destination: URL(string: "x-apple.systempreferences:" + pane)!) {
+                Label("打开系统设置", systemImage: "arrow.up.forward.square")
+                    .labelStyle(.iconOnly)
+            }
+            .help("打开系统设置中的" + title)
+            .accessibilityLabel("打开" + title + "设置")
+        }
+    }
+
     var body: some View {
         Section("系统权限") {
-            LabeledContent("辅助功能", value: description(.accessibility))
-            LabeledContent("屏幕录制", value: description(.screenRecording))
+            row("辅助功能", .accessibility, pane: "com.apple.preference.security?Privacy_Accessibility")
+            row("屏幕录制", .screenRecording, pane: "com.apple.preference.security?Privacy_ScreenCapture")
             LabeledContent("麦克风", value: description(.microphone))
             LabeledContent("通知", value: description(.notifications))
         }
@@ -293,7 +306,7 @@ private struct CleanupSheet: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 plan = nil
-                failures = ["无法核实凭证数量，请解锁钥匙串后重试。"]
+                failures = ["无法核实凭证数量，请检查本机配置目录权限后重试。"]
             }
         }
         .alert("永久清理所选数据？", isPresented: $confirming) {

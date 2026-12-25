@@ -213,6 +213,7 @@ import Observation
                     guard verifyDisplay() else { return }
                     guard let crop = crop() else { throw AIServiceError.emptyInput }
                     recognitions += 1
+                    frame = nil
                     let text = try await LocalVisionOCR.recognize(crop)
                     guard await valid(op) else { return }
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

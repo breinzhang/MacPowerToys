@@ -3,6 +3,9 @@
  archiveVersion = 1;
  objectVersion = 77;
  objects = {
+  AA0000000000000000000031 = {isa = PBXFileReference; path = assets/AppIcon.icns; sourceTree = SOURCE_ROOT; lastKnownFileType = image.icns; };
+  AA0000000000000000000032 = {isa = PBXBuildFile; fileRef = AA0000000000000000000031; };
+  AA0000000000000000000033 = {isa = PBXResourcesBuildPhase; files = (AA0000000000000000000032); };
   AA0000000000000000000001 = {
    isa = PBXProject;
    buildConfigurationList = AA0000000000000000000002;
@@ -15,13 +18,13 @@
    targets = (AA0000000000000000000006);
   };
   AA0000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000007, AA0000000000000000000008); defaultConfigurationName = Release; };
-  AA0000000000000000000003 = {isa = PBXGroup; children = (AA0000000000000000000018, AA0000000000000000000009, AA0000000000000000000004); sourceTree = "<group>"; };
+  AA0000000000000000000003 = {isa = PBXGroup; children = (AA0000000000000000000031, AA0000000000000000000018, AA0000000000000000000009, AA0000000000000000000004); sourceTree = "<group>"; };
   AA0000000000000000000004 = {isa = PBXGroup; children = (AA0000000000000000000010); name = Products; sourceTree = "<group>"; };
   AA0000000000000000000005 = {isa = XCLocalSwiftPackageReference; relativePath = "."; };
   AA0000000000000000000006 = {
    isa = PBXNativeTarget;
    buildConfigurationList = AA0000000000000000000011;
-   buildPhases = (AA0000000000000000000012, AA0000000000000000000013);
+   buildPhases = (AA0000000000000000000012, AA0000000000000000000013, AA0000000000000000000033);
    fileSystemSynchronizedGroups = (AA0000000000000000000009);
    name = MacPowerToys;
    packageProductDependencies = (

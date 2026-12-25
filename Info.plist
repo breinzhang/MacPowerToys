@@ -8,6 +8,8 @@
 	<string>MacPowerToys</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.breinzhang.MacPowerToys</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleName</key>
 	<string>MacPowerToys</string>
 	<key>CFBundlePackageType</key>

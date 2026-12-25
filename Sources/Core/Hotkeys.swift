@@ -1,9 +1,9 @@
 public enum HotkeyAction: String, CaseIterable, Codable, Sendable {
-    case selectionTranslate, ocrTranslate, dictation, recording
+    case ocrTranslate, dictation, recording
 
     public var module: ModuleID {
         switch self {
-        case .selectionTranslate, .ocrTranslate: .translation
+        case .ocrTranslate: .translation
         case .dictation: .dictation
         case .recording: .recording
         }
@@ -11,7 +11,6 @@ public enum HotkeyAction: String, CaseIterable, Codable, Sendable {
 
     public var defaultCombo: KeyCombo {
         let key: (UInt32, String) = switch self {
-        case .selectionTranslate: (17, "T")
         case .ocrTranslate: (31, "O")
         case .dictation: (2, "D")
         case .recording: (15, "R")

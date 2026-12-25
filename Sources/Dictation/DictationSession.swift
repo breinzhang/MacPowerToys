@@ -3,7 +3,7 @@ import AVFoundation
 import MacPowerToysCore
 
 public enum DictationError: Error {
-    case device, permission, unavailable, target, conflict(MicrophoneConflictError)
+    case device, permission, unavailable, target, conflict(MicrophoneConflictError), manual(String)
 }
 
 @MainActor public final class DictationSession {
@@ -151,6 +151,8 @@ public enum DictationError: Error {
         pump()
     }
 
+    private var finalOnly: Bool { (target as? AXTextInsertionTarget)?.finalOnly == true }
+
     private func pump() {
         guard !finished, request == nil, let token else { return }
         if let window = recognition?.take() {
@@ -159,7 +161,7 @@ public enum DictationError: Error {
                 let value = try? await asr.transcribe(wav: window.wav, duration: Double(window.frames.count) / 16000)
                 guard await valid(token), recognition?.receive(window, value) == true else { cancel(); return }
                 request = nil
-                guard write(recognition?.text ?? "") else { return }
+                if !finalOnly && !write(recognition?.text ?? "") { return }
                 pump()
             }
             return
@@ -167,16 +169,29 @@ public enum DictationError: Error {
         guard recognition?.frozen == true else { return }
         deadline?.cancel()
         let failed = recognition?.failed == true
+        let original = finalOnly ? recognition?.text ?? "" : range.lastWritten
         recognition = nil
-        let original = range.lastWritten
-        guard !failed, let polish, !original.isEmpty else { finish(failed ? .unavailable : nil); return }
+        guard !failed, !original.isEmpty else { finish(failed ? .unavailable : nil); return }
         request = Task {
-            guard await valid(token), write(original) else { cancel(); return }
-            let result = try? await polish.chat(system: "只调整断句、标点和中英间距，保留所有原文、数字、代码和语言。只输出结果。", user: original)
             guard await valid(token) else { cancel(); return }
-            if let result, DictationPolishValidator.accepts(original: original, content: result.content,
-                                                            finishReason: result.finishReason) {
-                _ = write(result.content, polish: true)
+            var final = original
+            if let polish {
+                if !finalOnly && !write(original) { return }
+                let result = try? await polish.chat(system: "只调整断句、标点和中英间距，保留所有原文、数字、代码和语言。只输出结果。", user: original)
+                guard await valid(token) else { cancel(); return }
+                if let result, DictationPolishValidator.accepts(original: original, content: result.content,
+                                                               finishReason: result.finishReason) {
+                    final = result.content
+                }
+            }
+            if let destination = target as? AXTextInsertionTarget, destination.finalOnly {
+                do { try await destination.commitFinal(final) }
+                catch {
+                    if await valid(token) { finish(.manual(final)) } else { cancel() }
+                    return
+                }
+            } else if final != original {
+                _ = write(final, polish: true)
             }
             finish(nil)
         }

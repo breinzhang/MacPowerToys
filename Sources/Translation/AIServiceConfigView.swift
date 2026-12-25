@@ -26,10 +26,10 @@ public struct AIServiceConfigurationSection: View {
             }
             TextField("配置名称", text: $model.draft.name)
             TextField("Base URL", text: $model.draft.baseURLString)
-            SecureField("API Key", text: $model.apiKey)
+            SecureField("API Key", text: $model.apiKey, prompt: Text(model.draft.hasStoredCredential && !model.addressChanged ? "••••••••" : "输入 API Key"))
             if model.draft.hasStoredCredential {
                 Text(model.addressChanged ? "地址已更改，保存后将清除旧密钥" :
-                     "密钥已保存。留空保留，输入新密钥后保存可替换。要移除可选密钥，请新增无密钥配置并删除原配置。")
+                     "API Key 保存在本机。留空保留原值，输入新值后保存即可替换。")
                     .foregroundStyle(.secondary)
             }
             Toggle("手动输入模型", isOn: $model.manual).disabled(model.models.isEmpty)

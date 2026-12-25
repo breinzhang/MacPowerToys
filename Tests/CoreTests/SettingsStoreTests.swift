@@ -139,3 +139,24 @@ func protectsOriginal(raw: String) async throws {
     let partial = try JSONSerialization.data(withJSONObject: fields)
     #expect(try JSONDecoder().decode(AppSettingsDocument.self, from: partial) == document)
 }
+
+@Test func loadsV3IgnoringRemovedSelectionTranslateHotkey() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SettingsStore(directory: root)
+    guard case .loaded(let document) = await store.load() else { Issue.record("初始化失败"); return }
+    let data = try JSONEncoder().encode(document)
+    var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var hotkeys = try #require(fields["hotkeys"] as? [String: Any])
+    hotkeys["selectionTranslate"] = ["keyCode": 17, "carbonModifiers": 0x1800, "display": "⌃⌥T", "enabled": true]
+    fields["hotkeys"] = hotkeys
+    try JSONSerialization.data(withJSONObject: fields).write(to: store.fileURL)
+    #expect(await SettingsStore(directory: root).load() == .loaded(document))
+    hotkeys["unknownAction"] = ["keyCode": 1, "carbonModifiers": 0x1800, "display": "⌃⌥S", "enabled": true]
+    fields["hotkeys"] = hotkeys
+    try JSONSerialization.data(withJSONObject: fields).write(to: store.fileURL)
+    guard case .readOnlyCorrupted = await SettingsStore(directory: root).load() else {
+        Issue.record("未知快捷键键名应触发只读保护")
+        return
+    }
+}

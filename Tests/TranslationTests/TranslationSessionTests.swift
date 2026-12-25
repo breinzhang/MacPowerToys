@@ -211,7 +211,7 @@ private final class Loopback: Sendable {
     session.retry()
     try await until { session.phase == .result }
     #expect(session.message == AIServiceError.inputTooLong.rawValue && !server.pending(10))
-    #expect(image != nil)
+    #expect(image == nil)
     session.cancel()
     #expect(image == nil)
     try #require(await session.begin())
@@ -351,6 +351,7 @@ private final class Loopback: Sendable {
     let response = #"{"choices":[{"message":{"content":"译文"},"finish_reason":"stop"}]}"#
     let first = server.respond(response, delay: .milliseconds(450))
     session.submitSelectedText("Hello", operation: operation)
+    #expect(session.phase == .translating && session.source == "Hello" && session.output.isEmpty)
     try await until { session.phase != .translating }
     try #require(session.phase == .result && session.output == "译文")
     #expect(try await first.value.contains("Hello"))

@@ -140,7 +140,7 @@ public final class MonitorModel {
         errno = 0
         let current = Identity.read(key.pid)
         let missing = current == nil && errno == ESRCH
-        if selected.target?.app.isTerminated == true || (current != nil && current?.key != key)
+        if selected.target?.app?.isTerminated == true || (current != nil && current?.key != key)
             || missing {
             cancel("已退出")
         }
@@ -154,7 +154,7 @@ public final class MonitorModel {
     }
 
     private func valid(_ target: Target) -> Bool {
-        active && window && !stale && target == selected?.target && !target.app.isTerminated
+        active && window && !stale && target == selected?.target && target.app?.isTerminated != true
             && snapshot.map { ContinuousClock.now - $0.system.instant <= period * 2
                 && $0.rows.contains { $0.target == target } } == true
     }
@@ -191,12 +191,12 @@ public final class MonitorModel {
         let target = prompt.target
         guard allowed, self.token == token, valid(target), prompt.force == (forceCandidate == target),
               (try? ProcessTerminationPolicy.evaluate(target.identity.key, retained: target.app)) == target,
-              !target.app.isTerminated, ContinuousClock.now < prompt.deadline else {
+              target.app?.isTerminated != true, ContinuousClock.now < prompt.deadline else {
             return cancel("确认已失效")
         }
-        cancel("等待应用退出")
+        cancel("等待退出")
         observing = target
-        let accepted = prompt.force ? target.app.forceTerminate() : target.app.terminate()
+        let accepted = target.terminate(force: prompt.force)
         guard accepted else { return cancel("系统拒绝退出请求") }
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
@@ -206,10 +206,10 @@ public final class MonitorModel {
             guard valid(target), (try? ProcessTerminationPolicy.evaluate(target.identity.key, retained: target.app)) == target
             else { return cancel("无法验证原实例") }
             observing = nil
-            if prompt.force { status = "应用仍未退出" }
+            if prompt.force { status = "进程仍未退出" }
             else {
                 forceCandidate = target
-                status = "请先处理应用中可能打开的保存对话框"
+                status = target.app == nil ? "进程仍在运行，可申请强制退出" : "请先处理应用中可能打开的保存对话框"
             }
         }
     }

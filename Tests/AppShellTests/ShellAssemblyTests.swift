@@ -214,7 +214,7 @@ func shellCleanup(_ mode: String) async throws {
     guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
     document.modules = document.modules.mapValues { _ in false }
     document.modules[.translation] = true
-    let actions: [HotkeyAction] = [.selectionTranslate, .ocrTranslate]
+    let actions: [HotkeyAction] = [.ocrTranslate]
     for action in actions { document.hotkeys[action]?.enabled = false }
     try await store.save(document)
     let model = await ShellModel.launch(store: store, manager: keys)
@@ -267,7 +267,7 @@ func shellCleanup(_ mode: String) async throws {
     #expect(await model.clean(plan).isEmpty)
     #expect(observer.isCancelled)
     #expect(task("observer") != nil)
-    keys.onTransition(.selectionTranslate, true)
+    keys.onTransition(.ocrTranslate, true)
     await model.terminate()
     #expect(task("launch") == nil)
     #expect(task("observer") == nil)

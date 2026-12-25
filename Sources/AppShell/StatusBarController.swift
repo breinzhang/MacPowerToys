@@ -58,7 +58,6 @@ final class StatusBarController: NSObject, NSWindowDelegate {
                 guard model.state.enabled.contains(.translation), !model.cleaning, !model.suppressWrites else { return }
             }
             switch action {
-            case .selectionTranslate: model.translationCoordinator.showSelection()
             case .ocrTranslate: model.translationCoordinator.showRegion()
             case .recording: self.showRecording()
             case .dictation: model.startDictation()
@@ -204,7 +203,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         }) { monitors.append(token) }
     }
 
-    @objc private func showSettings() {
+    @objc func showSettings() {
         dismiss()
         if let window = settings.window { dock.present(window) }
     }

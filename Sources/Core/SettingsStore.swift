@@ -12,7 +12,7 @@ public protocol CredentialStoreProtocol: Sendable {
 
 public actor SettingsStore {
     public nonisolated let fileURL: URL
-    private let credentials: (any CredentialStoreProtocol)?
+    public nonisolated let credentials: (any CredentialStoreProtocol)?
     private let files = FileManager.default
     private var stopped = false
     private var current: AppSettingsDocument?

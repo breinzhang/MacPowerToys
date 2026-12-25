@@ -12,9 +12,9 @@ func deniedAXBinding() {
     _ = NSApplication.shared
     func allowed(trusted: Bool = true, secure: Bool = false, bundle: String = "com.apple.TextEdit",
                  role: String = kAXTextAreaRole, subrole: String? = nil,
-                 range: Bool = true, text: Bool = true, marked: Int = 0) -> Bool {
+                 text: Bool = true, marked: Int = 0) -> Bool {
         AXInsertionGuard.allows(trusted: trusted, secure: secure, bundle: bundle, role: role, subrole: subrole,
-                                rangeWritable: range, textWritable: text, markedLength: marked)
+                                textWritable: text, markedLength: marked)
     }
     #expect(allowed())
     #expect(!allowed(trusted: false))
@@ -23,7 +23,8 @@ func deniedAXBinding() {
     #expect(!allowed(role: kAXStaticTextRole))
     #expect(!allowed(role: kAXTextFieldRole, subrole: kAXSecureTextFieldSubrole))
     #expect(!allowed(role: kAXTextFieldRole, subrole: "AXPasswordField"))
-    #expect(!allowed(range: false))
+    #expect(allowed(role: "AXComboBox"))
+    #expect(!allowed(role: "AXWebArea", text: false))
     #expect(!allowed(text: false))
     #expect(!allowed(marked: 1))
     let range = NSRange(location: 2, length: 1)

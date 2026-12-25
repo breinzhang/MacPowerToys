@@ -115,6 +115,29 @@ struct WindowIntegrationTests {
         await model.terminate()
     }
 
+    @Test func monitorPanelKeepsFrameAcrossSamples() async throws {
+        _ = NSApplication.shared
+        let keys = CarbonHotkeyManager()
+        var state = AppShellState()
+        state.enabled = [.monitor]
+        let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: .temporaryDirectory))
+        defer { keys.shutdown() }
+        await model.lifecycle.markVerifiedActive()
+        for _ in 0..<40 where model.monitorModel.snapshot == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(model.monitorModel.snapshot?.topProcesses.count == 10)
+        let view = MainMenuPanelView(model: model, timer: {}, processes: {}, recording: {}, settings: {})
+        let host = NSHostingView(rootView: view.fixedSize())
+        let initialSize = host.fittingSize
+        model.monitorModel.setMenuVisible(true)
+        try await Task.sleep(for: .milliseconds(1250))
+        try #require(model.monitorModel.snapshot?.topProcesses.first?.cpu.number != nil)
+        #expect(initialSize.height > 500)
+        #expect(host.fittingSize == initialSize)
+        await model.lifecycle.enterSuspension(.terminating)
+    }
+
     @Test func panelTracksContentSize() async throws {
         _ = NSApplication.shared
         struct Content: View {
@@ -251,6 +274,13 @@ struct WindowIntegrationTests {
                 state.enabled = [.monitor]
                 let model = ShellModel(state: state, manager: keys, store: SettingsStore(directory: .temporaryDirectory))
                 let status = StatusBarController(model: model, keys: keys)
+                application.setActivationPolicy(.accessory)
+                status.showSettings()
+                guard let settings = application.windows.first(where: { $0.title == "MacPowerToys 设置" }),
+                      settings.isVisible, application.activationPolicy() == .regular,
+                      application.applicationIconImage != nil else { exit(6) }
+                settings.close()
+                guard application.activationPolicy() == .accessory else { exit(7) }
                 status.showProcesses()
                 guard status.processes.isVisible, application.activationPolicy() == .regular,
                       Mirror(reflecting: model.monitorModel).descendant("_window") as? Bool == true else { exit(1) }

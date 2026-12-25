@@ -70,3 +70,36 @@ import MacPowerToysCore
     }
     #expect(throws: missing) { try keys.read(role: role, profileID: other, version: 1) }
 }
+
+@Test func localAPIKeyLifecycle() async throws {
+    let path = try #require(realpath(URL.temporaryDirectory.path, nil))
+    defer { free(path) }
+    let root = URL(filePath: String(cString: path)).appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let keys = LocalAPIKeyStore(root: root)
+    let store = SettingsStore(directory: root, credentials: keys)
+    guard case .loaded = await store.load() else { throw SettingsError.storage }
+    let secret = Data(UUID().uuidString.utf8)
+    let profile = AIServiceProfile(name: "本地", baseURLString: "http://127.0.0.1:8000/v1", modelID: "local")
+    for role in AIServiceRole.allCases {
+        try await store.upsertProfile(profile, role: role, newCredential: secret)
+        try await store.selectActiveProfile(role: role, profileID: profile.id)
+        let reopened = LocalAPIKeyStore(root: root)
+        let matches = try reopened.read(role: role, profileID: profile.id, version: 1) == secret
+        #expect(matches)
+        try await store.upsertProfile(profile, role: role, newCredential: Data(UUID().uuidString.utf8))
+        #expect(try reopened.count(role: role) == 1)
+        #expect(throws: SettingsError.credentialUnavailable) {
+            try reopened.read(role: role, profileID: profile.id, version: 1)
+        }
+    }
+    let saved = try Data(contentsOf: store.fileURL)
+    #expect(saved.range(of: secret) == nil)
+    for file in try FileManager.default.contentsOfDirectory(at: keys.directory, includingPropertiesForKeys: nil) {
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+    }
+    try keys.removeAll(role: .translate)
+    #expect(try keys.count(role: .translate) == 0)
+    #expect(try keys.count(role: .dictationASR) == 1)
+}

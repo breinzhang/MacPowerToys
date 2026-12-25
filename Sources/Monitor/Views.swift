@@ -43,38 +43,119 @@ private struct Trends: View {
     }
 }
 
+@MainActor
+private enum ProcessIcons {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func icon(_ row: ProcessRow) -> NSImage? {
+        if let path = row.path, let bundle = path.range(of: ".app/", options: .caseInsensitive) {
+            let app = String(path[..<bundle.upperBound].dropLast())
+            if let image = cache.object(forKey: app as NSString) { return image }
+            let image = NSWorkspace.shared.icon(forFile: app)
+            cache.setObject(image, forKey: app as NSString)
+            return image
+        }
+        if let icon = NSRunningApplication(processIdentifier: row.pid)?.icon { return icon }
+        guard let path = row.path else { return nil }
+        if let icon = cache.object(forKey: path as NSString) { return icon }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        cache.setObject(icon, forKey: path as NSString)
+        return icon
+    }
+}
+
 private struct ProcessName: View {
     let row: ProcessRow
     var body: some View {
-        HStack {
-            if case .stable = row.id, let icon = NSRunningApplication(processIdentifier: row.pid)?.icon {
-                Image(nsImage: icon).resizable().frame(width: 18, height: 18)
-            } else { Image(systemName: "app").frame(width: 18) }
-            Text(row.name).lineLimit(1)
+        HStack(spacing: 7) {
+            Group {
+                if let icon = ProcessIcons.icon(row) {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                } else {
+                    Image(systemName: "terminal.fill").foregroundStyle(.secondary)
+                }
+            }.frame(width: 18, height: 18).accessibilityHidden(true)
+            Text(row.name).lineLimit(1).truncationMode(.tail).help(row.name)
         }
+    }
+}
+
+private struct SummaryLine<Label: View>: View {
+    let cpu: String
+    let memory: String
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        HStack(spacing: 8) {
+            label().frame(maxWidth: .infinity, alignment: .leading)
+            Text(cpu).frame(width: 62, alignment: .trailing)
+            Text(memory).frame(width: 84, alignment: .trailing)
+        }.lineLimit(1).monospacedDigit()
     }
 }
 
 public struct MonitorSummaryView: View {
     let model: MonitorModel
     let openWindow: () -> Void
+    @State private var sort: ProcessSort?
     public init(model: MonitorModel, openWindow: @escaping () -> Void) {
         self.model = model
         self.openWindow = openWindow
     }
 
+    private func header(_ title: String, column: ProcessSort.Column, active: ProcessSort) -> some View {
+        let selected = active.column == column
+        let ascending = active.order == .forward
+        return Button {
+            let order: SortOrder = selected ? (ascending ? .reverse : .forward) : (column == .name ? .forward : .reverse)
+            sort = ProcessSort(column: column, order: order)
+        } label: {
+            HStack(spacing: 3) {
+                Text(title)
+                if selected {
+                    Image(systemName: ascending ? "chevron.up" : "chevron.down")
+                        .imageScale(.small).accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: column == .name ? .leading : .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(selected ? (ascending ? "升序" : "降序") : "未排序")
+    }
+
     public var body: some View {
         VStack(alignment: .leading) {
-            Trends(model: model)
+            Trends(model: model).frame(height: 120, alignment: .top)
             if model.active {
-                if !model.stale {
-                    ForEach(model.snapshot?.topProcesses ?? []) { row in
-                        HStack {
-                            ProcessName(row: row)
-                            Spacer()
-                            Text(row.cpu.display)
-                            Text(row.memory.display).frame(minWidth: 82, alignment: .trailing)
-                        }.monospacedDigit()
+                let rows = model.stale ? [] : model.snapshot?.summary(sortedBy: sort) ?? []
+                let byMemory = rows.first?.cpu.number == nil && !rows.isEmpty
+                let active = sort ?? ProcessSort(column: byMemory ? .memory : .cpu)
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        header("进程名称", column: .name, active: active)
+                        header("CPU", column: .cpu, active: active).frame(width: 62)
+                        header("物理内存", column: .memory, active: active).frame(width: 84)
+                    }
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .frame(height: 24)
+                    Divider()
+                    VStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            SummaryLine(cpu: row.cpu.number == nil ? "—" : row.cpu.display,
+                                        memory: row.memory.display) { ProcessName(row: row) }
+                                .frame(height: 27)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 270, maxHeight: 270, alignment: .top)
+                    .overlay {
+                        if rows.isEmpty {
+                            Text(model.stale ? "等待有效采样" : "暂无可读进程").foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Button("查看进程", action: openWindow)
@@ -100,7 +181,7 @@ private struct ActivityButton: View {
 public struct MonitorWindowView: View {
     let model: MonitorModel
     @State private var query = ""
-    @State private var order = [ProcessSort()]
+    @State private var order = [ProcessSort(column: .name, order: .forward)]
     public init(model: MonitorModel) { self.model = model }
 
     private var rows: [ProcessRow] {
@@ -108,7 +189,7 @@ public struct MonitorWindowView: View {
         return (model.snapshot?.rows ?? []).filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
                 || $0.user.localizedCaseInsensitiveContains(query) || String($0.pid).contains(query)
-        }.sorted(by: (order.first ?? ProcessSort()).precedes)
+        }.sorted(by: (order.first ?? ProcessSort(column: .name, order: .forward)).precedes)
     }
 
     public var body: some View {
@@ -119,7 +200,9 @@ public struct MonitorWindowView: View {
                 Text("物理内存 \(total.display) · Mach 估算应用、内核及压缩内存。共享内存会导致进程合计与整机用量不同。")
                 Text("整机 CPU 以全机为 100%，进程 CPU 以单核为 100%。整机 GPU 来自 IOAccelerator 驱动即时读数。")
                 HStack {
-                    Text("逐进程 GPU 可读 \(sample.coverage)/\(sample.rows.count) · \(Reading.processGPU.display)")
+                    Text(sample.coverage > 0
+                         ? "进程 GPU 按累计时间增量估算，最高显示 100%。并行任务可能重叠，各进程占比不能相加。"
+                         : "暂无可比较的 GPU 时间数据。横线表示无法估算。")
                     Spacer()
                     ActivityButton()
                 }
@@ -134,10 +217,12 @@ public struct MonitorWindowView: View {
         .onDisappear { model.setWindowVisible(false) }
         .sheet(item: Binding(get: { model.confirmation }, set: { if $0 == nil && model.confirmation != nil { model.cancel() } })) { prompt in
             VStack(alignment: .leading, spacing: 12) {
-                Text(prompt.force ? "强制退出应用？" : "退出应用？").font(.title2)
+                Text(prompt.force ? "强制退出？" : (prompt.target.app == nil ? "退出进程？" : "退出应用？")).font(.title2)
                 Text("\(prompt.target.name) · PID \(prompt.target.identity.key.pid) · \(prompt.target.user)")
                 Text(prompt.target.path).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if prompt.force { Text("请先处理应用中可能打开的保存对话框。强制退出不会等待保存。") }
+                if prompt.target.app == nil {
+                    Text("仅结束所选进程，所属应用可能中断或自动重启此进程。")
+                } else if prompt.force { Text("请先处理应用中可能打开的保存对话框。强制退出不会等待保存。") }
                 Text("退出将中断应用任务，未保存的数据可能丢失。确认将在 30 秒后失效。")
                 HStack {
                     Spacer()
@@ -150,19 +235,22 @@ public struct MonitorWindowView: View {
         }
     }
 
+    private func metric(_ reading: Reading) -> some View {
+        Text(reading.number == nil ? "—" : reading.display)
+            .monospacedDigit().help(reading.display).accessibilityLabel(reading.display)
+    }
+
     private var table: some View {
         Table(rows, selection: Binding(get: { model.selected?.id }, set: { id in
             if id != nil || rows.contains(where: { $0.id == model.selected?.id }) { model.select(id) }
         }), sortOrder: $order) {
-            TableColumn("名称", sortUsing: ProcessSort(column: .name, order: .forward)) { ProcessName(row: $0) }
+            TableColumn("名称", sortUsing: ProcessSort(column: .name, order: .forward)) { ProcessName(row: $0) }.width(min: 200, ideal: 300)
             TableColumn("PID", sortUsing: ProcessSort(column: .pid, order: .forward)) { Text(String($0.pid)) }.width(64)
             TableColumn("用户", sortUsing: ProcessSort(column: .user, order: .forward)) { Text($0.user) }
-            TableColumn("CPU %", sortUsing: ProcessSort()) { Text($0.cpu.display) }
-            TableColumn("物理内存", sortUsing: ProcessSort(column: .memory)) { Text($0.memory.display) }
-            TableColumn("GPU %", sortUsing: ProcessSort(column: .gpu)) { row in
-                Text("受限").help(row.gpu.display)
-            }.width(58)
-            TableColumn("退出权限") { Text($0.restriction ?? "可申请退出").lineLimit(1) }
+            TableColumn("CPU %", sortUsing: ProcessSort()) { metric($0.cpu) }
+            TableColumn("物理内存", sortUsing: ProcessSort(column: .memory)) { metric($0.memory) }
+            TableColumn("GPU 估算 %", sortUsing: ProcessSort(column: .gpu)) { metric($0.estimatedGPU) }
+                .width(108)
         }
     }
 
@@ -174,7 +262,7 @@ public struct MonitorWindowView: View {
                 Text(row.memory.display)
                 Spacer()
                 Button("取消锁定") { model.select(nil) }
-                Button(model.forceCandidate == nil ? "退出应用…" : "强制退出…") { model.request() }
+                Button(model.forceCandidate != nil ? "强制退出…" : (row.target?.app == nil ? "退出进程…" : "退出应用…")) { model.request() }
                     .disabled(!model.canRequest)
             }
             Text(row.path ?? "路径不可用").textSelection(.enabled)
@@ -189,16 +277,14 @@ public struct MonitorSettingsView: View {
     public var body: some View {
         Form {
             Section("采样策略") {
-                Text("菜单或监控窗口打开时每秒采样，收起时每 5 秒仅读取整机和锁定目标。保留最近 60 秒，关闭或暂停时停止采样。")
+                Text("菜单或监控窗口打开时每秒采样，收起时每 5 秒更新整机、进程排行和锁定目标。保留最近 60 秒，关闭或暂停时停止采样。")
             }
             Section("数据源") {
                 if let sample = model.snapshot, !model.stale {
                     LabeledContent("整机 CPU · Mach", value: sample.system.cpu.display)
                     LabeledContent("内存估算 · Mach", value: sample.system.memory.display)
                     LabeledContent("整机 GPU · IOAccelerator", value: sample.system.gpu.display)
-                    LabeledContent("进程 CPU 与物理内存 · libproc", value: sample.enumerated ? "已枚举" : "未完整枚举")
                 } else { Text(model.active ? "等待有效采样" : "监控已关闭或暂停") }
-                LabeledContent("逐进程 GPU", value: Reading.processGPU.display)
                 ActivityButton()
             }
         }.formStyle(.grouped)

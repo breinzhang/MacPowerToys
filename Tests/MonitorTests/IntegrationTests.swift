@@ -33,16 +33,39 @@ import Testing
     await lifecycle.markVerifiedActive()
     let token = try #require(await lifecycle.beginOperation(module: .monitor, configRevision: 0))
     let first = try #require(await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token))
-    #expect(first.topProcesses.isEmpty)
+    #expect(first.topProcesses.count == 10 && first.topProcesses.allSatisfy { $0.cpu.number == nil })
     try await Task.sleep(for: .seconds(1))
     let sample = try #require(await sampler.sample(expanded: true, selected: nil, lifecycle: lifecycle, token: token))
     let gpu = try #require(sample.system.gpu.number)
     print("GPU=\(gpu)% rows=\(sample.rows.count)")
     #expect((0...100).contains(gpu))
     #expect(sample.system.cpu.number != nil && sample.system.memory.number != nil)
-    #expect(sample.coverage == 0)
-    #expect(sample.rows.allSatisfy { $0.gpu == .unavailable(.unsupported("系统未开放公开逐进程 GPU 归因接口")) })
+    #expect(first.coverage == 0)
+    let estimates = sample.rows.compactMap { $0.estimatedGPU.number }
+    print("GPU estimates=\(estimates.count), peak=\(estimates.max() ?? 0)%")
+    if !ProcessGPUCounters.read().isEmpty { #expect(!estimates.isEmpty) }
+    #expect(estimates.allSatisfy { (0...100).contains($0) })
+    if let measured = sample.rows.first(where: { $0.estimatedGPU.number != nil }) {
+        let missing = try #require(first.rows.first)
+        for order in [SortOrder.forward, .reverse] {
+            #expect(ProcessSort(column: .gpu, order: order).precedes(measured, missing))
+        }
+    }
+    #expect(sample.rows.allSatisfy { $0.user != "未知" && !$0.name.isEmpty })
+    if Identity.read(1) == nil, let system = Identity.summary(1) {
+        let launchd = try #require(sample.rows.first { $0.pid == 1 })
+        #expect(launchd.name == system.name && launchd.user == accountName(system.uid))
+        #expect(launchd.target == nil)
+    }
     #expect(!sample.topProcesses.isEmpty && sample.topProcesses.count <= 10)
+    for column in [ProcessSort.Column.name, .cpu, .memory] {
+        for order in [SortOrder.forward, .reverse] {
+            let sort = ProcessSort(column: column, order: order)
+            let summary = sample.summary(sortedBy: sort)
+            #expect(summary.count == 10)
+            #expect(summary.map(\.id) == sample.rows.sorted(by: sort.precedes).prefix(10).map(\.id))
+        }
+    }
     let unknown = try #require(first.rows.first)
     let known = try #require(sample.topProcesses.first)
     for order in [SortOrder.forward, .reverse] {
@@ -60,8 +83,12 @@ import Testing
     var checked = Set<pid_t>()
     for pid in pids {
         let identity = Identity.read(pid)
+        if Identity.path(pid) == "/System/Applications/Notes.app/Contents/MacOS/Notes",
+           identity?.key.uid == getuid(), NSRunningApplication(processIdentifier: pid)?.isFinishedLaunching == true {
+            #expect(try ProcessTerminationPolicy.inspect(pid).app?.processIdentifier == pid)
+        }
         if pid == 1 || pid == getpid() || ["Finder", "Dock"].contains(identity?.name ?? "")
-            || Identity.path(pid)?.hasPrefix("/System/") == true {
+            || Identity.path(pid)?.hasPrefix("/System/Library/") == true {
             #expect((try? ProcessTerminationPolicy.inspect(pid)) == nil)
             checked.insert(pid)
         }
@@ -207,6 +234,7 @@ private func disposableApp(id: String, url: URL) async throws -> NSRunningApplic
     try await Task.sleep(for: .milliseconds(5300))
     let second = try #require(model.snapshot?.system.instant)
     #expect((4.5...5.5).contains((second - first).secondsValue))
+    #expect(model.snapshot?.topProcesses.first?.cpu.number != nil)
     model.setMenuVisible(true)
     model.setWindowVisible(true)
     model.setMenuVisible(false)
@@ -221,7 +249,7 @@ private func disposableApp(id: String, url: URL) async throws -> NSRunningApplic
     await lifecycle.setModuleEnabled(.monitor, enabled: true)
     try await Task.sleep(for: .milliseconds(500))
     let restarted = try #require(model.snapshot)
-    #expect(restarted.history.count == 1 && restarted.topProcesses.isEmpty)
+    #expect(restarted.history.count == 1 && !restarted.topProcesses.isEmpty)
 }
 
 @Test func discardedSamplesPreserveBaseline() async throws {

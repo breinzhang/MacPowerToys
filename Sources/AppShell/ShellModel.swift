@@ -50,7 +50,6 @@ private extension SettingsStore {
 extension HotkeyAction {
     var title: String {
         switch self {
-        case .selectionTranslate: "选文翻译"
         case .ocrTranslate: "区域 OCR 翻译"
         case .dictation: "语音输入"
         case .recording: "保存录音"
@@ -80,7 +79,7 @@ final class ShellModel {
     let lifecycle: LifecycleCoordinator
     private(set) var observer: SystemLifecycleObserver?
     let settingsStore: SettingsStore
-    let credentialStore = KeychainCredentialStore()
+    let credentialStore: any CredentialStoreProtocol
     let translationCoordinator: TranslationCoordinator
     let monitorModel: MonitorModel
     private(set) var pomodoroModel: PomodoroModel?
@@ -315,6 +314,7 @@ final class ShellModel {
 
     init(state: AppShellState, manager: any HotkeyRegistering, store: SettingsStore) {
         self.settingsStore = store
+        credentialStore = store.credentials ?? LocalAPIKeyStore(root: store.fileURL.deletingLastPathComponent())
         inputMethodRulesController = InputMethodRulesController(store: store)
         self.state = state
         self.manager = manager
@@ -438,20 +438,78 @@ final class ShellModel {
         if recordingChanged { _ = await lifecycle.bumpConfigRevision(for: .recording) }
     }
 
+    @ObservationIgnored private var dictationNotice: NonActivatingPanel?
+    @ObservationIgnored private var noticeTimeout: Task<Void, Never>?
+
+    private func showDictationResult(_ text: String) {
+        guard let screen = NSScreen.main else { return }
+        noticeTimeout?.cancel()
+        dictationNotice?.orderOut(nil)
+        let panel = NonActivatingPanel(interactive: true)
+        dictationNotice = panel
+        let content = VStack(alignment: .leading, spacing: 10) {
+            Text("未能确认写入，请检查输入框").font(.headline)
+            ScrollView { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: 130)
+            HStack {
+                Spacer()
+                Button("关闭") { [weak panel] in panel?.orderOut(nil); panel?.contentView = nil }
+                Button("复制识别结果") { [weak panel] in
+                    NSPasteboard.general.clearContents()
+                    if NSPasteboard.general.setString(text, forType: .string) {
+                        panel?.orderOut(nil)
+                        panel?.contentView = nil
+                    }
+                }
+            }
+        }.padding().frame(width: 380).background(.regularMaterial, in: .rect(cornerRadius: 16))
+        let host = NSHostingView(rootView: content)
+        panel.contentView = host
+        let bounds = screen.visibleFrame
+        let size = host.fittingSize
+        panel.setFrame(NSRect(x: bounds.midX - size.width / 2, y: bounds.minY + 30,
+                              width: size.width, height: size.height), display: false)
+        panel.orderFrontRegardless()
+    }
+
+    private func showDictationNotice(_ text: String) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        noticeTimeout?.cancel()
+        let panel = dictationNotice ?? NonActivatingPanel()
+        dictationNotice = panel
+        panel.ignoresMouseEvents = true
+        let host = NSHostingView(rootView: Text(text).padding(.horizontal, 16).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule()).fixedSize())
+        panel.contentView = host
+        let size = host.fittingSize
+        let bounds = screen.visibleFrame
+        panel.setFrame(NSRect(x: bounds.midX - size.width / 2, y: bounds.minY + 30,
+                              width: size.width, height: size.height), display: false)
+        panel.orderFrontRegardless()
+        noticeTimeout = Task { [weak panel] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            panel?.orderOut(nil)
+        }
+    }
+
     func startDictation() {
         guard state.enabled.contains(.dictation), !cleaning, !suppressWrites, readOnlyMessage == nil,
               dictationStart == nil, dictationSession == nil else { return }
         let logger = Logger(subsystem: AppIdentity.bundleIdentifier, category: "dictation")
         guard let combo = state.hotkeys[.dictation], combo.enabled else { return }
         guard !dictationSuspended else { return }
+        dictationNotice?.orderOut(nil)
+        translationCoordinator.dismiss()
         let destination: AXTextInsertionTarget
         do {
             destination = try AXTextInsertionTarget.bindFocused()
         } catch AXInsertionError.permissionDenied {
             error = "语音输入需要辅助功能权限，请在系统设置的隐私与安全性中授权。"
+            showDictationNotice("请在系统设置中允许 MacPowerToys 使用辅助功能")
             logger.notice("eventCode=accessibilityPermissionDenied")
             return
         } catch {
+            showDictationNotice("无法写入当前位置，请点入可编辑的文本框后按住快捷键")
             logger.notice("eventCode=targetUnavailable")
             return
         }
@@ -482,12 +540,26 @@ final class ShellModel {
                     credentials: credentialStore, configRevision: revision,
                     polish: document.dictationPreferences.polishEnabled)
                 dictationSession = session
-                session.onFinish = { [weak self] _ in
-                    self?.dictationSession = nil
-                    self?.stopDictationMonitors()
+                session.onFinish = { [weak self] failure in
+                    guard let self else { return }
+                    dictationSession = nil
+                    stopDictationMonitors()
+                    guard let failure, !dictationSuspended else { return }
+                    switch failure {
+                    case .permission: showDictationNotice("请允许麦克风访问后重新按住快捷键")
+                    case .manual(let text): showDictationResult(text)
+                    case .target: showDictationNotice("输入位置已变化或不支持写入，语音输入已停止")
+                    case .device: showDictationNotice("无法使用当前麦克风，请检查输入设备")
+                    case .conflict: showDictationNotice("麦克风正在使用中")
+                    case .unavailable: showDictationNotice("语音识别未完成，请检查识别服务")
+                    }
                 }
                 await session.keyDown(screen: destination.screen)
+            } catch let failure as AIServiceError {
+                showDictationNotice(failure.rawValue)
+                logger.notice("eventCode=dictationServiceUnavailable")
             } catch {
+                showDictationNotice("无法启动语音输入，请检查输入框和语音服务配置")
                 logger.notice("eventCode=sessionUnavailable")
             }
         }
@@ -503,6 +575,13 @@ final class ShellModel {
         if let external = NSEvent.addGlobalMonitorForEvents(matching: edits, handler: { [weak self] event in
             guard let self, dictationActive else { return }
             if event.type == .keyDown, event.keyCode == combo.keyCode, event.isARepeat { return }
+            if event.type == .keyDown,
+               event.cgEvent?.getIntegerValueField(.eventSourceUserData) == AXTextInsertionTarget.syntheticEventTag
+                || (AXTextInsertionTarget.isSynthesizingPaste
+                    && event.keyCode == kVK_ANSI_V
+                    && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command) {
+                return
+            }
             cancelDictation()
         }) { dictationMonitors.append(external) }
         heldKeys = Task { [weak self] in
@@ -525,6 +604,8 @@ final class ShellModel {
     }
 
     func cancelDictation() {
+        dictationNotice?.orderOut(nil)
+        dictationNotice?.contentView = nil
         stopDictationMonitors()
         dictationStart?.cancel()
         dictationStart = nil

@@ -94,7 +94,7 @@ public actor LocalDataCleaner {
         }
         if plan.selected.contains(.settings) {
             let count = await store.removeCredentials()
-            if count > 0 { failures.append("有 \(count) 组配置凭证未能移除，请解锁钥匙串后重试。") }
+            if count > 0 { failures.append("有 \(count) 组配置凭证未能移除，请检查本机配置目录权限后重试。") }
         }
         if !failures.isEmpty { AppLogger(.cleanup, .remove, .partial, since: start).record() }
         return failures

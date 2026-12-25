@@ -219,16 +219,23 @@ private func configured(_ directory: URL, _ server: Loopback) async throws -> Ap
     await lifecycle.microphone.release(dictation)
     try await recorder.acquire()
     let folder = try recorder.sink.prepare(directory)
-    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
-    let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
-    input.frameLength = 4800
-    for channel in 0..<2 {
-        for i in 0..<4800 { input.floatChannelData?[channel][i] = sin(Float(i) * 0.1) }
-    }
-    for _ in 0..<20 { #expect(recorder.sink.consume(input) != nil) }
+    let tap = recorder.audioTap
+    try await Task.detached {
+        #expect(pthread_main_np() == 0)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
+        input.frameLength = 4800
+        for channel in 0..<2 {
+            for i in 0..<4800 { input.floatChannelData?[channel][i] = sin(Float(i) * 0.1) }
+        }
+        for index in 0..<20 {
+            tap(input, AVAudioTime(sampleTime: Int64(index * 4800), atRate: format.sampleRate))
+        }
+    }.value
     await lifecycle.enterSuspension(.sleep)
     #expect(await lifecycle.microphone.currentLease == nil)
-    #expect(recorder.sink.consume(input) == nil)
+    let late = try #require(AVAudioPCMBuffer(pcmFormat: SegmentWriter.format, frameCapacity: 1))
+    #expect(recorder.sink.consume(late) == nil)
     let (frames, error) = await recorder.stop(interrupted: true)
     #expect(error == .interrupted)
     #expect(frames > 31000)

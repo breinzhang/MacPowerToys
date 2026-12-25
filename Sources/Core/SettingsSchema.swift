@@ -161,6 +161,8 @@ private extension KeyedDecodingContainer {
 }
 
 public struct AppSettingsDocument: Codable, Sendable, Equatable {
+    private static let legacyHotkeyKeys: Set<String> = ["selectionTranslate"]
+
     public private(set) var schemaVersion = 3
     public var modules = Dictionary(uniqueKeysWithValues: ModuleID.allCases.map { ($0, true) })
     public var hotkeys = Dictionary(uniqueKeysWithValues: HotkeyAction.allCases.map { ($0, $0.defaultCombo) })
@@ -173,6 +175,29 @@ public struct AppSettingsDocument: Codable, Sendable, Equatable {
         ($0, AIServiceRoleConfig())
     })
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        modules = try values.decode([ModuleID: Bool].self, forKey: .modules)
+        let rawHotkeys = try values.decode([String: KeyCombo].self, forKey: .hotkeys)
+        var parsedHotkeys: [HotkeyAction: KeyCombo] = [:]
+        for (rawKey, combo) in rawHotkeys {
+            if Self.legacyHotkeyKeys.contains(rawKey) { continue }
+            guard let action = HotkeyAction(rawValue: rawKey) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .hotkeys, in: values, debugDescription: "Unknown hotkey action: \(rawKey)")
+            }
+            parsedHotkeys[action] = combo
+        }
+        hotkeys = parsedHotkeys
+        inputMethodRules = try values.decode([InputMethodRuleRecord].self, forKey: .inputMethodRules)
+        pomodoroPreferences = try values.decode(PomodoroPreferencesRecord.self, forKey: .pomodoroPreferences)
+        translationPreferences = try values.decode(TranslationPreferencesRecord.self, forKey: .translationPreferences)
+        dictationPreferences = try values.decode(DictationPreferencesRecord.self, forKey: .dictationPreferences)
+        recordingPreferences = try values.decode(RecordingPreferencesRecord.self, forKey: .recordingPreferences)
+        aiServices = try values.decode([AIServiceRole: AIServiceRoleConfig].self, forKey: .aiServices)
+    }
 
     public func validate() throws {
         let p = pomodoroPreferences
