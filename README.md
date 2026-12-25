@@ -16,47 +16,6 @@
 
 MacPowerToys integrates six independently toggleable native tools into the macOS menu bar. Without configuring any AI service, per-app input source switching, system monitoring, and the Pomodoro timer work completely offline out of the box.
 
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/menu-bar.png" alt="Menu Bar Main Panel" />
-      <br />
-      <sub><b>Menu Bar Panel</b> — Live 60s CPU/Memory/GPU trends & Top 10 processes</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/pomodoro-hud.png" alt="Cyberpunk Pomodoro HUD" />
-      <br />
-      <sub><b>Pomodoro HUD</b> — Minimalist four-state display & 28-segment laser bar</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/ocr-translate.png" alt="Region OCR & Translation" />
-      <br />
-      <sub><b>Region OCR & Translation</b> — Single-screen freeze frame & on-device Vision OCR</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/voice-capsule.png" alt="Hold-to-Talk Voice Input" />
-      <br />
-      <sub><b>Voice Input</b> — 96×22 Liquid Glass capsule & incremental cursor insertion</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/recording.png" alt="Standalone Long Recording" />
-      <br />
-      <sub><b>Standalone Recording</b> — Segmented m4a capture, save first & ask before transcribing</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/ai-settings.png" alt="Unified AI Service Settings" />
-      <br />
-      <sub><b>Unified AI Settings</b> — Five isolated roles with native macOS controls</sub>
-    </td>
-  </tr>
-</table>
-
 ## Features
 
 | Module | Description | Default Shortcut |

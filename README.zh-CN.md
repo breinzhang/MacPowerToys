@@ -15,47 +15,6 @@
 
 MacPowerToys 将六项可独立开关的原生工具集成于 macOS 菜单栏中。未配置任何 AI 服务时，应用输入法自动切换、系统监控与番茄钟均可离线正常使用。
 
-## 界面预览
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/menu-bar.png" alt="菜单栏主面板" />
-      <br />
-      <sub><b>菜单栏主面板</b> — 最近 60 秒 CPU/内存/GPU 趋势与前十进程</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/pomodoro-hud.png" alt="赛博朋克番茄钟 HUD" />
-      <br />
-      <sub><b>番茄钟表盘</b> — 四态赛博朋克极简 HUD 与 28 段激光进度轨</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/ocr-translate.png" alt="区域 OCR 与翻译" />
-      <br />
-      <sub><b>区域 OCR 与翻译</b> — 单屏临时冻结可调选框与本机 Vision 识别</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/voice-capsule.png" alt="按住说话语音输入" />
-      <br />
-      <sub><b>语音输入</b> — 96×22 原生 Liquid Glass 微胶囊与原光标实时增量写入</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/recording.png" alt="独立长录音" />
-      <br />
-      <sub><b>独立录音</b> — 分段录制原子合成 m4a，先保存再询问转写与润色</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/ai-settings.png" alt="统一 AI 服务配置" />
-      <br />
-      <sub><b>统一 AI 服务配置</b> — 五角色完全隔离与纯原生 macOS 控件</sub>
-    </td>
-  </tr>
-</table>
-
 ## 核心功能
 
 | 功能模块 | 说明 | 默认快捷键 |
