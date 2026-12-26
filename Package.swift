@@ -11,7 +11,8 @@ let package = Package(
         .library(name: "MacPowerToysTranslation", targets: ["MacPowerToysTranslation"]),
         .library(name: "MacPowerToysDictation", targets: ["MacPowerToysDictation"]),
         .library(name: "MacPowerToysPomodoro", targets: ["MacPowerToysPomodoro"]),
-        .library(name: "MacPowerToysRecording", targets: ["MacPowerToysRecording"])
+        .library(name: "MacPowerToysRecording", targets: ["MacPowerToysRecording"]),
+        .library(name: "MacPowerToysScreenCapture", targets: ["MacPowerToysScreenCapture"])
     ],
     targets: [
         .target(name: "MacPowerToysCore", path: "Sources/Core"),
@@ -21,6 +22,7 @@ let package = Package(
         .target(name: "MacPowerToysDictation", dependencies: ["MacPowerToysCore"], path: "Sources/Dictation"),
         .target(name: "MacPowerToysPomodoro", dependencies: ["MacPowerToysCore"], path: "Sources/Pomodoro"),
         .target(name: "MacPowerToysRecording", dependencies: ["MacPowerToysCore"], path: "Sources/Recording"),
+        .target(name: "MacPowerToysScreenCapture", dependencies: ["MacPowerToysCore"], path: "Sources/ScreenCapture"),
         .executableTarget(
             name: "AppShell",
             dependencies: [
@@ -30,7 +32,8 @@ let package = Package(
                 "MacPowerToysTranslation",
                 "MacPowerToysDictation",
                 "MacPowerToysPomodoro",
-                "MacPowerToysRecording"
+                "MacPowerToysRecording",
+                "MacPowerToysScreenCapture"
             ],
             path: "Sources/AppShell"
         ),
@@ -47,7 +50,9 @@ let package = Package(
         .testTarget(name: "PomodoroTests", dependencies: ["MacPowerToysPomodoro", "MacPowerToysCore"],
                     path: "Tests/PomodoroTests"),
         .testTarget(name: "RecordingTests", dependencies: ["MacPowerToysRecording", "MacPowerToysCore"],
-                    path: "Tests/RecordingTests")
+                    path: "Tests/RecordingTests"),
+        .testTarget(name: "ScreenCaptureTests", dependencies: ["MacPowerToysScreenCapture", "MacPowerToysCore"],
+                    path: "Tests/ScreenCaptureTests")
     ],
     swiftLanguageModes: [.v6]
 )

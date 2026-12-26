@@ -8,6 +8,7 @@ import MacPowerToysInputMethod
 import MacPowerToysMonitor
 import MacPowerToysPomodoro
 import MacPowerToysRecording
+import MacPowerToysScreenCapture
 import MacPowerToysTranslation
 import Synchronization
 
@@ -53,6 +54,8 @@ extension HotkeyAction {
         case .ocrTranslate: "区域 OCR 翻译"
         case .dictation: "语音输入"
         case .recording: "保存录音"
+        case .screenCapture: "区域截图"
+        case .scrollingCapture: "滚动截图"
         }
     }
 }
@@ -81,6 +84,7 @@ final class ShellModel {
     let settingsStore: SettingsStore
     let credentialStore: any CredentialStoreProtocol
     let translationCoordinator: TranslationCoordinator
+    private(set) var screenCaptureCoordinator: ScreenCaptureCoordinator!
     let monitorModel: MonitorModel
     private(set) var pomodoroModel: PomodoroModel?
     private(set) var document = AppSettingsDocument()
@@ -133,6 +137,7 @@ final class ShellModel {
             model.document = document
             model.watchSettings()
             if state.enabled.contains(.translation) { model.translationCoordinator.start() }
+            if state.enabled.contains(.screenCapture) { model.screenCaptureCoordinator.start() }
             await model.openPomodoro()
             if state.enabled.contains(.recording) { await model.recordingController.discoverRecovery() }
         }
@@ -230,12 +235,14 @@ final class ShellModel {
         cleaning = true
         cancelDictation()
         translationCoordinator.stop()
+        screenCaptureCoordinator.stop()
         switchingService.stop()
         defer {
             cleaning = false
             if !suppressWrites {
                 switchingService.start()
                 if state.enabled.contains(.translation) { translationCoordinator.start() }
+                if state.enabled.contains(.screenCapture) { screenCaptureCoordinator.start() }
             }
         }
         if plan.selected.contains(.settings) {
@@ -264,6 +271,7 @@ final class ShellModel {
         cancelDictation()
         suppressWrites = true
         translationCoordinator.stop()
+        screenCaptureCoordinator.stop()
         stopInputMethod()
         subscription?.cancel()
         observer?.stop()
@@ -306,6 +314,7 @@ final class ShellModel {
     isolated deinit {
         cancelDictation()
         translationCoordinator.stop()
+        screenCaptureCoordinator?.stop()
         settingsEvents?.cancel()
         timerUpdates?.cancel()
         subscription?.cancel()
@@ -322,6 +331,9 @@ final class ShellModel {
         translationCoordinator = TranslationCoordinator(lifecycle: lifecycle, store: store, credentials: credentialStore)
         monitorModel = MonitorModel(lifecycle: lifecycle)
         switchingService = InputMethodSwitchingService(controller: inputMethodRulesController, lifecycle: lifecycle)
+        screenCaptureCoordinator = ScreenCaptureCoordinator(lifecycle: lifecycle) { [weak self] in
+            self?.document.screenCapturePreferences ?? ScreenCapturePreferencesRecord()
+        }
         for action in HotkeyAction.allCases where state.enabled.contains(action.module) {
             do {
                 try manager.replace(action, with: state.hotkeys[action])
@@ -406,6 +418,21 @@ final class ShellModel {
         }
     }
 
+    func saveScreenCapture(_ preferences: ScreenCapturePreferencesRecord) {
+        guard !suppressWrites, !cleaning, readOnlyMessage == nil else { return }
+        document.screenCapturePreferences = preferences
+        pending = Task { [weak self, pending, settingsStore, lifecycle] in
+            await pending?.value
+            _ = await lifecycle.bumpConfigRevision(for: .screenCapture)
+            do {
+                _ = try await settingsStore.updatePreferences { $0.screenCapturePreferences = preferences }
+            } catch {
+                self?.error = "屏幕截图设置保存失败。"
+                await self?.refreshServiceSettings()
+            }
+        }
+    }
+
     private func watchSettings() {
         let fd = open(settingsStore.fileURL.deletingLastPathComponent().path, O_EVTONLY)
         guard fd >= 0 else { return }
@@ -432,10 +459,12 @@ final class ShellModel {
         let recordingChanged = [AIServiceRole.recordingASR, .recordingPolish].contains {
             latest.aiServices[$0] != document.aiServices[$0]
         }
+        let screenCaptureChanged = latest.screenCapturePreferences != document.screenCapturePreferences
         document = latest
         if dictationChanged { _ = await lifecycle.bumpConfigRevision(for: .dictation) }
         if translationChanged { _ = await lifecycle.bumpConfigRevision(for: .translation) }
         if recordingChanged { _ = await lifecycle.bumpConfigRevision(for: .recording) }
+        if screenCaptureChanged { _ = await lifecycle.bumpConfigRevision(for: .screenCapture) }
     }
 
     @ObservationIgnored private var dictationNotice: NonActivatingPanel?
@@ -500,6 +529,7 @@ final class ShellModel {
         guard !dictationSuspended else { return }
         dictationNotice?.orderOut(nil)
         translationCoordinator.dismiss()
+        screenCaptureCoordinator.dismiss()
         let destination: AXTextInsertionTarget
         do {
             destination = try AXTextInsertionTarget.bindFocused()
@@ -655,6 +685,10 @@ final class ShellModel {
         if module == .translation {
             if enabled && !cleaning { translationCoordinator.start() }
             else { translationCoordinator.stop() }
+        }
+        if module == .screenCapture {
+            if enabled && !cleaning { screenCaptureCoordinator.start() }
+            else { screenCaptureCoordinator.stop() }
         }
         error = nil
         persist(module: module)

@@ -160,3 +160,32 @@ func protectsOriginal(raw: String) async throws {
         return
     }
 }
+
+@Test func loadsV3WithoutScreenCaptureFieldsAndAvoidsHotkeyConflict() async throws {
+    let root = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = SettingsStore(directory: root)
+    guard case .loaded(let document) = await store.load() else { Issue.record("初始化失败"); return }
+    let data = try JSONEncoder().encode(document)
+    var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var modules = try #require(fields["modules"] as? [String: Any])
+    modules.removeValue(forKey: "screenCapture")
+    fields["modules"] = modules
+    var hotkeys = try #require(fields["hotkeys"] as? [String: Any])
+    hotkeys.removeValue(forKey: "screenCapture")
+    hotkeys.removeValue(forKey: "scrollingCapture")
+    // Simulate a legacy user binding ⌃⌥S to recording so upgraded screenCapture hotkey disables cleanly.
+    hotkeys["recording"] = ["keyCode": 1, "carbonModifiers": 0x1800, "display": "⌃⌥S", "enabled": true]
+    fields["hotkeys"] = hotkeys
+    fields.removeValue(forKey: "screenCapturePreferences")
+    try JSONSerialization.data(withJSONObject: fields).write(to: store.fileURL)
+
+    guard case .loaded(let upgraded) = await SettingsStore(directory: root).load() else {
+        Issue.record("旧版 v3 升级加载失败")
+        return
+    }
+    #expect(upgraded.modules[.screenCapture] == true)
+    #expect(upgraded.hotkeys[.screenCapture]?.enabled == false)
+    #expect(upgraded.hotkeys[.scrollingCapture]?.enabled == false)
+    #expect(upgraded.screenCapturePreferences == ScreenCapturePreferencesRecord())
+}

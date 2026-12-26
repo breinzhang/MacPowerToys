@@ -14,7 +14,7 @@
   </p>
 </div>
 
-MacPowerToys integrates six independently toggleable native tools into the macOS menu bar. Without configuring any AI service, per-app input source switching, system monitoring, and the Pomodoro timer work completely offline out of the box.
+MacPowerToys integrates seven independently toggleable native tools into the macOS menu bar. Without configuring any AI service, per-app input source switching, system monitoring, Pomodoro timer, and screen capture work completely offline out of the box.
 
 ## Features
 
@@ -26,6 +26,7 @@ MacPowerToys integrates six independently toggleable native tools into the macOS
 | **Voice Input** | Hold to speak with a non-activating 96×22 Liquid Glass audio capsule above the Dock, streaming incremental text into the active cursor with optional single-pass polish on release. | Hold `⌃⌥D` |
 | **Standalone Recording** | Records long audio in recoverable CAF segments and atomically exports `.m4a`. Saves audio first, then asks whether to transcribe & polish to a `.txt` file or the clipboard. | Toggle `⌃⌥R` |
 | **Pomodoro Timer** | Monotonic `SuspendingClock` countdown, minimalist cyberpunk HUD, conservative screen-lock freeze, atomic state recovery, and optional silent notifications. | Menu bar item |
+| **Screen Capture** | Multi-display freeze with window snapping, vector annotations (rectangle, arrow, brush, pixelate/blur mosaic, text), hybrid auto/manual scrolling capture with sticky header/footer removal, scrollable long-image editor, and floating pin-to-screen windows with right-click delete. | Area `⌃⌥S` / Scroll customizable |
 
 ## System Requirements
 
@@ -112,12 +113,13 @@ scripts/package-release.sh /tmp/macpowertoys-release
 ```text
 Sources/
   Core/          # Pure Swift 6 models, SettingsStore, LifecycleCoordinator, AIServiceClient (zero AppKit)
-  AppShell/      # Dual NSStatusItem, non-activating main panel, 7-section settings, Carbon hotkeys
+  AppShell/      # Dual NSStatusItem, non-activating main panel, 8-section settings, Carbon hotkeys
   InputMethod/   # Per-app Bundle ID rules, TIS enumeration & debounced switching
   Monitor/       # Mach/libproc/IOAccelerator sampling, process table & two-step safe quit
   Translation/   # Safe selection reader, single-screen freeze OCR & translation floating panel
   Dictation/     # 96×22 glass capsule, rolling ASR, single-pass polish & guarded AX target
   Pomodoro/      # SuspendingClock session, atomic snapshot, cyberpunk HUD & silent notifications
   Recording/     # Segmented CAF recorder, atomic m4a export, optional transcription & output safety
+  ScreenCapture/ # Multi-display freeze, window snapping, vector annotations, scroll stitcher, long editor & pin windows
 Tests/           # Real-dependency Swift Testing suites (no mocks)
 ```

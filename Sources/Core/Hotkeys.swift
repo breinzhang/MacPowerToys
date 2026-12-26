@@ -1,21 +1,28 @@
 public enum HotkeyAction: String, CaseIterable, Codable, Sendable {
-    case ocrTranslate, dictation, recording
+    case ocrTranslate, dictation, recording, screenCapture, scrollingCapture
 
     public var module: ModuleID {
         switch self {
         case .ocrTranslate: .translation
         case .dictation: .dictation
         case .recording: .recording
+        case .screenCapture, .scrollingCapture: .screenCapture
         }
     }
 
     public var defaultCombo: KeyCombo {
-        let key: (UInt32, String) = switch self {
-        case .ocrTranslate: (31, "O")
-        case .dictation: (2, "D")
-        case .recording: (15, "R")
+        switch self {
+        case .ocrTranslate:
+            KeyCombo(keyCode: 31, carbonModifiers: 0x1800, display: "⌃⌥O", enabled: true)
+        case .dictation:
+            KeyCombo(keyCode: 2, carbonModifiers: 0x1800, display: "⌃⌥D", enabled: true)
+        case .recording:
+            KeyCombo(keyCode: 15, carbonModifiers: 0x1800, display: "⌃⌥R", enabled: true)
+        case .screenCapture:
+            KeyCombo(keyCode: 1, carbonModifiers: 0x1800, display: "⌃⌥S", enabled: true)
+        case .scrollingCapture:
+            KeyCombo(keyCode: 37, carbonModifiers: 0x1800, display: "⌃⌥L", enabled: false)
         }
-        return KeyCombo(keyCode: key.0, carbonModifiers: 0x1800, display: "⌃⌥" + key.1, enabled: true)
     }
 }
 
