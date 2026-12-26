@@ -1,10 +1,10 @@
 cask "macpowertoys" do
-  version "0.1.0"
+  version "0.2.0"
   sha256 "SHA256_PENDING_FREEZE"
 
   url "https://github.com/breinzhang/MacPowerToys/releases/download/v#{version}/MacPowerToys-#{version}-arm64.zip"
   name "MacPowerToys"
-  desc "Menu bar utilities for input, monitoring, translation, and recording"
+  desc "Menu bar utilities for input, monitoring, translation, recording, and screen capture"
   homepage "https://github.com/breinzhang/MacPowerToys"
 
   depends_on arch: :arm64
