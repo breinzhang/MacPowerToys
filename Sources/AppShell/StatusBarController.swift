@@ -57,11 +57,23 @@ final class StatusBarController: NSObject, NSWindowDelegate {
             if action.module == .translation {
                 guard model.state.enabled.contains(.translation), !model.cleaning, !model.suppressWrites else { return }
             }
+            if action.module == .screenCapture {
+                guard model.state.enabled.contains(.screenCapture), !model.cleaning, !model.suppressWrites else { return }
+            }
             switch action {
             case .ocrTranslate: model.translationCoordinator.showRegion()
             case .recording: self.showRecording()
             case .dictation: model.startDictation()
+            case .screenCapture:
+                self.dismiss()
+                model.screenCaptureCoordinator.startAreaCapture()
+            case .scrollingCapture:
+                self.dismiss()
+                model.screenCaptureCoordinator.startScrollingCapture()
             }
+        }
+        model.screenCaptureCoordinator.onPresentEditorWindow = { [weak self] window in
+            self?.dock.present(window)
         }
         model.openRecordingSettings = { [weak self] in
             self?.model.section = .recording
@@ -228,6 +240,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         dismiss()
         model.onChange = nil
         model.openRecordingSettings = nil
+        model.screenCaptureCoordinator.onPresentEditorWindow = nil
         if let timeItem { NSStatusBar.system.removeStatusItem(timeItem) }
         NSStatusBar.system.removeStatusItem(primary)
         recordingUpdates?.cancel()

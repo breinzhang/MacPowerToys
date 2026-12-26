@@ -13,7 +13,7 @@
   </p>
 </div>
 
-MacPowerToys 将六项可独立开关的原生工具集成于 macOS 菜单栏中。未配置任何 AI 服务时，应用输入法自动切换、系统监控与番茄钟均可离线正常使用。
+MacPowerToys 将七项可独立开关的原生工具集成于 macOS 菜单栏中。未配置任何 AI 服务时，应用输入法自动切换、系统监控、番茄钟与屏幕截图均可离线正常使用。
 
 ## 核心功能
 
@@ -25,6 +25,7 @@ MacPowerToys 将六项可独立开关的原生工具集成于 macOS 菜单栏中
 | **语音输入** | 按住说话，在 Dock 上方居中显示 96×22 玻璃微胶囊，实时增量直写原光标处并支持松开后单次润色。 | 按住 `⌃⌥D` |
 | **独立录音** | 分段录制可恢复 CAF 片段并原子合成 `.m4a`，先保存音频再询问是否转写润色输出至 `.txt` 或剪贴板。 | 启停 `⌃⌥R` |
 | **番茄钟** | 基于 `SuspendingClock` 单调计时、赛博朋克极简 HUD、锁屏保守冻结、原子快照恢复与可选静默通知。 | 菜单栏入口 |
+| **屏幕截图** | 多屏冻结与窗口吸附、矢量标注（矩形、箭头、画笔、像素与模糊马赛克、文字）、自动与手动混合滚动截图（去固定顶底栏）、独立长图编辑器及置顶贴图与右键删除。 | 区域 `⌃⌥S` / 滚动可自定义 |
 
 ## 系统要求
 
@@ -110,12 +111,13 @@ scripts/package-release.sh /tmp/macpowertoys-release
 ```text
 Sources/
   Core/          # 纯 Swift 6 模型、SettingsStore、LifecycleCoordinator、AIServiceClient（零 AppKit 依赖）
-  AppShell/      # 双 NSStatusItem、非激活主面板、七栏原生设置、Carbon 全局热键
+  AppShell/      # 双 NSStatusItem、非激活主面板、八栏原生设置、Carbon 全局热键
   InputMethod/   # 按应用 Bundle ID 规则、TIS 输入源枚举与防抖切换
   Monitor/       # Mach/libproc/IOAccelerator 采样、进程表与两步确认安全退出
   Translation/   # 安全选区读取、单屏冻结 OCR 选框与译文浮窗
   Dictation/     # 96×22 玻璃微胶囊、滚动短窗识别、单次润色与受控 AX 目标
   Pomodoro/      # SuspendingClock 计时会话、原子快照、赛博朋克 HUD 与静默通知
   Recording/     # CAF 分段录制、原子 m4a 合成、可选转写与防覆盖输出
+  ScreenCapture/ # 多屏快照、窗口吸附、矢量标注、滚动拼接、长图编辑器与置顶贴图
 Tests/           # 真实依赖 Swift Testing 测试套件（禁用 Mock）
 ```

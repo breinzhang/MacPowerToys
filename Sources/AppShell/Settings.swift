@@ -4,6 +4,7 @@ import Carbon
 import MacPowerToysMonitor
 import MacPowerToysPomodoro
 import MacPowerToysRecording
+import MacPowerToysScreenCapture
 import MacPowerToysTranslation
 import MacPowerToysCore
 import MacPowerToysInputMethod
@@ -151,6 +152,11 @@ struct SettingsRootView: View {
             } else {
                 ProgressView().task { await model.openPomodoro() }
             }
+        case .screenCapture:
+            ScreenCaptureSettingsView(preferences: Binding(
+                get: { model.document.screenCapturePreferences },
+                set: { model.saveScreenCapture($0) }
+            ))
         }
     }
 

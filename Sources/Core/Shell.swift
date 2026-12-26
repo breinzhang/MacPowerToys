@@ -1,9 +1,9 @@
 public enum ModuleID: String, CaseIterable, Codable, Sendable {
-    case inputMethod, monitor, translation, dictation, recording, pomodoro
+    case inputMethod, monitor, translation, dictation, recording, pomodoro, screenCapture
 }
 
 public enum SettingsSection: String, CaseIterable, Sendable {
-    case general, inputMethod, monitor, translation, dictation, recording, pomodoro
+    case general, inputMethod, monitor, translation, dictation, recording, pomodoro, screenCapture
 
     public var module: ModuleID? { ModuleID(rawValue: rawValue) }
     public var title: String {
@@ -15,6 +15,7 @@ public enum SettingsSection: String, CaseIterable, Sendable {
         case .dictation: "语音输入"
         case .recording: "录音"
         case .pomodoro: "番茄钟"
+        case .screenCapture: "屏幕截图"
         }
     }
 }

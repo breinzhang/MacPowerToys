@@ -14,7 +14,9 @@ import Testing
 
 @Test func conflict() throws {
     let state = AppShellState()
-    #expect(HotkeyAction.allCases.map { $0.defaultCombo.display } == ["⌃⌥O", "⌃⌥D", "⌃⌥R"])
+    #expect(HotkeyAction.allCases.map { $0.defaultCombo.display } == ["⌃⌥O", "⌃⌥D", "⌃⌥R", "⌃⌥S", "⌃⌥L"])
+    #expect(HotkeyAction.screenCapture.defaultCombo.enabled == true)
+    #expect(HotkeyAction.scrollingCapture.defaultCombo.enabled == false)
     let original = HotkeyAction.recording.defaultCombo
     var combo = KeyCombo(keyCode: 31, carbonModifiers: 0x1800, display: "另一布局", enabled: true)
     #expect(throws: HotkeyError.conflict(.ocrTranslate)) {

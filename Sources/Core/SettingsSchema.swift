@@ -53,6 +53,41 @@ public struct RecordingPreferencesRecord: Codable, Sendable, Equatable {
     public init() {}
 }
 
+public struct ScreenCapturePreferencesRecord: Codable, Sendable, Equatable {
+    public enum ImageFormat: String, CaseIterable, Codable, Sendable {
+        case png, jpeg
+    }
+
+    public var saveDirectoryBookmarkBase64: String?
+    public var saveDirectoryDisplayPath: String?
+    public var imageFormat: ImageFormat = .png
+    public var jpegQuality: Double = 0.9
+    public var maxScrollHeightPixels: Int = 20_000
+
+    public init(
+        saveDirectoryBookmarkBase64: String? = nil,
+        saveDirectoryDisplayPath: String? = nil,
+        imageFormat: ImageFormat = .png,
+        jpegQuality: Double = 0.9,
+        maxScrollHeightPixels: Int = 20_000
+    ) {
+        self.saveDirectoryBookmarkBase64 = saveDirectoryBookmarkBase64
+        self.saveDirectoryDisplayPath = saveDirectoryDisplayPath
+        self.imageFormat = imageFormat
+        self.jpegQuality = jpegQuality
+        self.maxScrollHeightPixels = maxScrollHeightPixels
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        saveDirectoryBookmarkBase64 = try values.decodeIfPresent(String.self, forKey: .saveDirectoryBookmarkBase64)
+        saveDirectoryDisplayPath = try values.decodeIfPresent(String.self, forKey: .saveDirectoryDisplayPath)
+        imageFormat = try values.decodeIfPresent(ImageFormat.self, forKey: .imageFormat) ?? .png
+        jpegQuality = try values.decodeIfPresent(Double.self, forKey: .jpegQuality) ?? 0.9
+        maxScrollHeightPixels = try values.decodeIfPresent(Int.self, forKey: .maxScrollHeightPixels) ?? 20_000
+    }
+}
+
 public enum AIServiceRole: String, CaseIterable, Codable, CodingKeyRepresentable, Sendable {
     case translate
     case dictationASR = "dictation.asr"
@@ -171,6 +206,7 @@ public struct AppSettingsDocument: Codable, Sendable, Equatable {
     public var translationPreferences = TranslationPreferencesRecord()
     public var dictationPreferences = DictationPreferencesRecord()
     public var recordingPreferences = RecordingPreferencesRecord()
+    public var screenCapturePreferences = ScreenCapturePreferencesRecord()
     public internal(set) var aiServices = Dictionary(uniqueKeysWithValues: AIServiceRole.allCases.map {
         ($0, AIServiceRoleConfig())
     })
@@ -179,7 +215,11 @@ public struct AppSettingsDocument: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        modules = try values.decode([ModuleID: Bool].self, forKey: .modules)
+        var decodedModules = try values.decode([ModuleID: Bool].self, forKey: .modules)
+        if !decodedModules.isEmpty, decodedModules[.screenCapture] == nil {
+            decodedModules[.screenCapture] = true
+        }
+        modules = decodedModules
         let rawHotkeys = try values.decode([String: KeyCombo].self, forKey: .hotkeys)
         var parsedHotkeys: [HotkeyAction: KeyCombo] = [:]
         for (rawKey, combo) in rawHotkeys {
@@ -190,21 +230,35 @@ public struct AppSettingsDocument: Codable, Sendable, Equatable {
             }
             parsedHotkeys[action] = combo
         }
+        if !parsedHotkeys.isEmpty {
+            for added in [HotkeyAction.screenCapture, .scrollingCapture] where parsedHotkeys[added] == nil {
+                var combo = added.defaultCombo
+                if (try? HotkeyConflictValidator.validate(combo, for: added, in: parsedHotkeys)) == nil {
+                    combo.enabled = false
+                }
+                parsedHotkeys[added] = combo
+            }
+        }
         hotkeys = parsedHotkeys
         inputMethodRules = try values.decode([InputMethodRuleRecord].self, forKey: .inputMethodRules)
         pomodoroPreferences = try values.decode(PomodoroPreferencesRecord.self, forKey: .pomodoroPreferences)
         translationPreferences = try values.decode(TranslationPreferencesRecord.self, forKey: .translationPreferences)
         dictationPreferences = try values.decode(DictationPreferencesRecord.self, forKey: .dictationPreferences)
         recordingPreferences = try values.decode(RecordingPreferencesRecord.self, forKey: .recordingPreferences)
+        screenCapturePreferences = try values.decodeIfPresent(
+            ScreenCapturePreferencesRecord.self, forKey: .screenCapturePreferences) ?? ScreenCapturePreferencesRecord()
         aiServices = try values.decode([AIServiceRole: AIServiceRoleConfig].self, forKey: .aiServices)
     }
 
     public func validate() throws {
         let p = pomodoroPreferences
+        let s = screenCapturePreferences
         guard schemaVersion == 3, modules.count == ModuleID.allCases.count,
               hotkeys.count == HotkeyAction.allCases.count, aiServices.count == AIServiceRole.allCases.count,
               [p.focusMinutes, p.shortBreakMinutes, p.longBreakMinutes].allSatisfy((1...120).contains),
               (1...12).contains(p.longBreakInterval),
+              (0.1...1.0).contains(s.jpegQuality),
+              (2_000...50_000).contains(s.maxScrollHeightPixels),
               Set(inputMethodRules.map(\.bundleID)).count == inputMethodRules.count,
               inputMethodRules.allSatisfy({ !$0.bundleID.isEmpty && !$0.sourceID.isEmpty }),
               !translationPreferences.targetLanguage.isEmpty else { throw SettingsError.invalidDocument }

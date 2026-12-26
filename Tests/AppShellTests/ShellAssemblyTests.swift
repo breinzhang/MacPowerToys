@@ -335,3 +335,59 @@ func shellCleanup(_ mode: String) async throws {
     #expect(NSPasteboard.general.changeCount == clipboard)
     #expect(AVCaptureDevice.authorizationStatus(for: .audio) == microphone)
 }
+
+@MainActor @Test func shellScreenCaptureAssembly() async throws {
+    _ = NSApplication.shared
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let store = SettingsStore(directory: root)
+    let keys = CarbonHotkeyManager()
+    defer {
+        keys.shutdown()
+        try? FileManager.default.removeItem(at: root)
+    }
+    guard case .loaded(var document) = await store.load() else { Issue.record("初始化失败"); return }
+    document.modules = document.modules.mapValues { _ in false }
+    document.modules[.screenCapture] = true
+    document.hotkeys[.screenCapture]?.enabled = false
+    document.hotkeys[.scrollingCapture]?.enabled = false
+    try await store.save(document)
+
+    let model = await ShellModel.launch(store: store, manager: keys)
+    let status = StatusBarController(model: model, keys: keys)
+    defer { status.shutdown() }
+
+    let view = NSHostingView(rootView: SettingsRootView(model: model).detail(.screenCapture))
+    #expect(view.fittingSize.height > 0)
+
+    var updated = model.document.screenCapturePreferences
+    updated.imageFormat = .jpeg
+    updated.jpegQuality = 0.85
+    updated.maxScrollHeightPixels = 30_000
+    model.saveScreenCapture(updated)
+    await model.drainSettingsChanges()
+    #expect(model.document.screenCapturePreferences == updated)
+    #expect(await model.lifecycle.state.configRevisions[.screenCapture] == 1)
+    guard case .loaded(let saved) = await store.load() else { Issue.record("读取失败"); return }
+    #expect(saved.screenCapturePreferences == updated)
+
+    func task(_ name: String) -> Task<Void, Never>? {
+        Mirror(reflecting: model.screenCaptureCoordinator!).descendant(name) as? Task<Void, Never>
+    }
+    #expect(task("lifecycleObserver") != nil)
+
+    // Cancel before yielding so tests never trigger screen capture permission prompts.
+    for action in [HotkeyAction.screenCapture, .scrollingCapture] {
+        keys.onTransition(action, true)
+        #expect(task("launchTask") != nil)
+        model.screenCaptureCoordinator.dismiss()
+        #expect(task("launchTask") == nil)
+    }
+
+    model.setModule(.screenCapture, enabled: false)
+    #expect(task("lifecycleObserver") == nil)
+    keys.onTransition(.screenCapture, true)
+    #expect(task("launchTask") == nil)
+
+    await model.terminate()
+    #expect(task("lifecycleObserver") == nil)
+}
