@@ -578,7 +578,7 @@ final class ShellModel {
                     switch failure {
                     case .permission: showDictationNotice("请允许麦克风访问后重新按住快捷键")
                     case .manual(let text): showDictationResult(text)
-                    case .target: showDictationNotice("输入位置已变化或不支持写入，语音输入已停止")
+                    case .target: break
                     case .device: showDictationNotice("无法使用当前麦克风，请检查输入设备")
                     case .conflict: showDictationNotice("麦克风正在使用中")
                     case .unavailable: showDictationNotice("语音识别未完成，请检查识别服务")
@@ -601,24 +601,21 @@ final class ShellModel {
             cancelDictation()
             return nil
         }) { dictationMonitors.append(local) }
-        let edits: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if let external = NSEvent.addGlobalMonitorForEvents(matching: edits, handler: { [weak self] event in
-            guard let self, dictationActive else { return }
-            if event.type == .keyDown, event.keyCode == combo.keyCode, event.isARepeat { return }
-            if event.type == .keyDown,
-               event.cgEvent?.getIntegerValueField(.eventSourceUserData) == AXTextInsertionTarget.syntheticEventTag
-                || (AXTextInsertionTarget.isSynthesizingPaste
-                    && event.keyCode == kVK_ANSI_V
-                    && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command) {
-                return
-            }
+        if let external = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard event.keyCode == kVK_Escape, let self, dictationActive else { return }
             cancelDictation()
         }) { dictationMonitors.append(external) }
+        // CGEventSource.keyState 与 GetCurrentKeyModifiers 依赖输入监控权限；未授权时静默返回 false/0，
+        // 必须交由 Carbon kEventHotKeyReleased 处理松开，避免启动后立即误判松键。
+        guard CGPreflightListenEventAccess() else { return }
         heldKeys = Task { [weak self] in
+            let code = CGKeyCode(truncatingIfNeeded: combo.keyCode)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
-                guard CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(truncatingIfNeeded: combo.keyCode)),
-                      GetCurrentKeyModifiers() & combo.carbonModifiers == combo.carbonModifiers else {
+                let keyHeld = CGEventSource.keyState(.hidSystemState, key: code)
+                    || CGEventSource.keyState(.combinedSessionState, key: code)
+                guard keyHeld,
+                      HotkeyHoldValidator.modifiersHeld(GetCurrentKeyModifiers(), required: combo.carbonModifiers) else {
                     self?.releaseDictation()
                     return
                 }

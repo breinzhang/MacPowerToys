@@ -116,7 +116,7 @@ public enum DictationError: Error {
         target.onInvalidation = { [weak self] in self?.finish(.target) }
         guard await lifecycle.registerInFlight(token: token, cancel: { [weak self] in
             Task { @MainActor in self?.cancel() }
-        }), !finished, write("") else { finish(.unavailable); return false }
+        }), !finished, (isAXTarget || write("")) else { finish(.unavailable); return false }
         recognition = RollingRecognition(token: token)
         return true
     }
@@ -151,6 +151,7 @@ public enum DictationError: Error {
         pump()
     }
 
+    private var isAXTarget: Bool { target is AXTextInsertionTarget }
     private var finalOnly: Bool { (target as? AXTextInsertionTarget)?.finalOnly == true }
 
     private func pump() {
@@ -161,7 +162,9 @@ public enum DictationError: Error {
                 let value = try? await asr.transcribe(wav: window.wav, duration: Double(window.frames.count) / 16000)
                 guard await valid(token), recognition?.receive(window, value) == true else { cancel(); return }
                 request = nil
-                if !finalOnly && !write(recognition?.text ?? "") { return }
+                if !finalOnly {
+                    if !write(recognition?.text ?? "", abortOnFailure: !isAXTarget) && !isAXTarget { return }
+                }
                 pump()
             }
             return
@@ -169,14 +172,18 @@ public enum DictationError: Error {
         guard recognition?.frozen == true else { return }
         deadline?.cancel()
         let failed = recognition?.failed == true
-        let original = finalOnly ? recognition?.text ?? "" : range.lastWritten
+        let recognized = recognition?.text ?? ""
+        let original = (finalOnly || range.lastWritten.isEmpty)
+            ? recognized
+            : (isAXTarget && !recognized.isEmpty ? recognized : range.lastWritten)
         recognition = nil
         guard !failed, !original.isEmpty else { finish(failed ? .unavailable : nil); return }
         request = Task {
             guard await valid(token) else { cancel(); return }
             var final = original
             if let polish {
-                if !finalOnly && !write(original) { return }
+                if !finalOnly && !isAXTarget && !write(original) { return }
+                if !finalOnly && isAXTarget { _ = write(original, abortOnFailure: false) }
                 let result = try? await polish.chat(system: "只调整断句、标点和中英间距，保留所有原文、数字、代码和语言。只输出结果。", user: original)
                 guard await valid(token) else { cancel(); return }
                 if let result, DictationPolishValidator.accepts(original: original, content: result.content,
@@ -184,11 +191,18 @@ public enum DictationError: Error {
                     final = result.content
                 }
             }
-            if let destination = target as? AXTextInsertionTarget, destination.finalOnly {
-                do { try await destination.commitFinal(final) }
-                catch {
-                    if await valid(token) { finish(.manual(final)) } else { cancel() }
-                    return
+            if let destination = target as? AXTextInsertionTarget {
+                if destination.finalOnly || range.lastWritten.isEmpty {
+                    do { try await destination.commitFinal(final) }
+                    catch {
+                        if await valid(token) { finish(.manual(final)) } else { cancel() }
+                        return
+                    }
+                } else if final != range.lastWritten {
+                    if !write(final, polish: true, abortOnFailure: false) {
+                        if await valid(token) { finish(.manual(final)) } else { cancel() }
+                        return
+                    }
                 }
             } else if final != original {
                 _ = write(final, polish: true)
@@ -202,7 +216,7 @@ public enum DictationError: Error {
         return allowed && !finished && self.token == token && !Task.isCancelled
     }
 
-    private func write(_ text: String, polish: Bool = false) -> Bool {
+    private func write(_ text: String, polish: Bool = false, abortOnFailure: Bool = true) -> Bool {
         do {
             let before = try target.snapshot(controlledRange: range.range)
             if !finished, let change = range.change(to: text, observing: before, polish: polish) {
@@ -214,7 +228,7 @@ public enum DictationError: Error {
             }
             if !range.isInvalidated && !finished { return true }
         } catch {}
-        finish(.target)
+        if abortOnFailure { finish(.target) }
         return false
     }
 

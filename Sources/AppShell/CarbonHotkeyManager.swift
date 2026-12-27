@@ -1,6 +1,21 @@
 import Carbon
 import MacPowerToysCore
 
+enum HotkeyHoldValidator {
+    static func modifiersHeld(_ current: UInt32, required: UInt32) -> Bool {
+        let pairs: [(UInt32, UInt32)] = [
+            (UInt32(controlKey), UInt32(controlKey | rightControlKey)),
+            (UInt32(optionKey), UInt32(optionKey | rightOptionKey)),
+            (UInt32(shiftKey), UInt32(shiftKey | rightShiftKey)),
+            (UInt32(cmdKey), UInt32(cmdKey))
+        ]
+        for (flag, mask) in pairs where required & flag != 0 {
+            if current & mask == 0 { return false }
+        }
+        return true
+    }
+}
+
 @MainActor
 final class CarbonHotkeyManager: HotkeyRegistering {
     private struct Registration {

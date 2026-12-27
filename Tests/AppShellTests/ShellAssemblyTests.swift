@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import Carbon
 import Testing
 import MacPowerToysCore
 @testable import AppShell
@@ -334,6 +335,20 @@ func shellCleanup(_ mode: String) async throws {
     #expect(!model.dictationActive)
     #expect(NSPasteboard.general.changeCount == clipboard)
     #expect(AVCaptureDevice.authorizationStatus(for: .audio) == microphone)
+}
+
+@Test func hotkeyHoldValidatorAcceptsLeftAndRightModifiers() {
+    let required = UInt32(controlKey | optionKey)
+    #expect(HotkeyHoldValidator.modifiersHeld(UInt32(controlKey | optionKey), required: required))
+    #expect(HotkeyHoldValidator.modifiersHeld(UInt32(rightControlKey | rightOptionKey), required: required))
+    #expect(HotkeyHoldValidator.modifiersHeld(UInt32(controlKey | rightOptionKey), required: required))
+    #expect(HotkeyHoldValidator.modifiersHeld(UInt32(rightControlKey | optionKey), required: required))
+    #expect(!HotkeyHoldValidator.modifiersHeld(UInt32(controlKey), required: required))
+    #expect(!HotkeyHoldValidator.modifiersHeld(UInt32(optionKey), required: required))
+    #expect(!HotkeyHoldValidator.modifiersHeld(0, required: required))
+    let shiftCmd = UInt32(shiftKey | cmdKey)
+    #expect(HotkeyHoldValidator.modifiersHeld(UInt32(rightShiftKey | cmdKey), required: shiftCmd))
+    #expect(!HotkeyHoldValidator.modifiersHeld(UInt32(rightShiftKey), required: shiftCmd))
 }
 
 @MainActor @Test func shellScreenCaptureAssembly() async throws {

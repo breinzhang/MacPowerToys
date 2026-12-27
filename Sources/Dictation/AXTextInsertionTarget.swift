@@ -259,9 +259,6 @@ private struct PasteboardSnapshot {
     private var expected: InputSnapshot
     private var total: Int
     private var range: NSRange
-    private var invalid = false
-    private var activation: NSObjectProtocol?
-    private var polling: Task<Void, Never>?
 
     public static func bindFocused() throws -> AXTextInsertionTarget {
         try AXTextInsertionTarget(focus: Focus.current())
@@ -285,43 +282,9 @@ private struct PasteboardSnapshot {
             controlledText: try focus.field.string(range), surroundings: digest,
             writableAndFocusedWithoutComposition: true)
         try verify(selection: range)
-        activation = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, NSWorkspace.shared.frontmostApplication?.processIdentifier != self.focus.pid else { return }
-                self.invalidate()
-            }
-        }
-        polling = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                guard let self, !invalid else { return }
-                if finalOnly {
-                    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-                          NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
-                    else { invalidate(); return }
-                } else {
-                    _ = try? snapshot(controlledRange: range)
-                }
-            }
-        }
-    }
-
-    isolated deinit {
-        polling?.cancel()
-        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
-    }
-
-    private func invalidate() {
-        guard !invalid else { return }
-        invalid = true
-        polling?.cancel()
-        onInvalidation?()
     }
 
     private func verify(selection: NSRange) throws {
-        guard !invalid else { throw unsupported }
         try focus.verify()
         let digest = try focus.inspect(range: range, selection: selection, total: total)
         let actual = try focus.field.string(range)
@@ -330,8 +293,15 @@ private struct PasteboardSnapshot {
         let selected = (actual as NSString).substring(with: NSRange(location: selection.location - range.location,
                                                                    length: selection.length))
         try focus.field.checkSelectedText(selected)
-        guard try focus.field.selectedRange() == selection, !invalid, AXIsProcessTrusted(),
+        guard try focus.field.selectedRange() == selection, AXIsProcessTrusted(),
               !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid else { throw unsupported }
+    }
+
+    private func verifyActiveInput() throws -> Focus {
+        let now = try Focus.current()
+        guard now.pid == focus.pid, now.launch == focus.launch, now.bundle == focus.bundle,
+              CFEqual(now.window, focus.window) else { throw unsupported }
+        return now
     }
 
     public func snapshot(controlledRange: NSRange?) throws -> InputSnapshot {
@@ -340,19 +310,21 @@ private struct PasteboardSnapshot {
             try verify(selection: expected.selection)
             return expected
         } catch {
-            invalidate()
             throw AXInsertionError.invalidated
         }
     }
 
     func commitFinal(_ text: String) async throws {
         let logger = Logger(subsystem: AppIdentity.bundleIdentifier, category: "dictation")
-        guard finalOnly, expected.revision == 0, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { throw unsupported }
-        try verify(selection: expected.selection)
-        if focus.canWriteSelection && !focus.isWebHosted {
-            if (try? focus.field.write(kAXSelectedTextAttribute, text as CFString)) != nil {
-                if try await waitForConfirmation(text, delays: [0, 40, 100]) { return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw unsupported }
+        let active = try verifyActiveInput()
+        if active.canWriteSelection && !active.isWebHosted {
+            let beforeTotal = try? active.field.read(kAXNumberOfCharactersAttribute) as? Int
+            let beforeSelection = try? active.field.selectedRange()
+            if (try? active.field.write(kAXSelectedTextAttribute, text as CFString)) != nil {
+                if try await waitForConfirmation(text, field: active.field,
+                                                 beforeTotal: beforeTotal, beforeSelection: beforeSelection,
+                                                 delays: [0, 40, 100]) { return }
             }
         }
         // Electron 与 Web 富文本编辑器常忽略 AX 属性写入，改用临时剪贴板加 Cmd+V 并在确认后还原。
@@ -362,13 +334,14 @@ private struct PasteboardSnapshot {
     }
 
     private func paste(_ text: String) async throws -> Bool {
-        let modifiers = UInt32(controlKey | optionKey | shiftKey | cmdKey)
+        let modifiers = UInt32(controlKey | rightControlKey | optionKey | rightOptionKey | shiftKey | rightShiftKey | cmdKey)
         for _ in 0..<20 {
             if GetCurrentKeyModifiers() & modifiers == 0 { break }
             try await Task.sleep(for: .milliseconds(15))
-            guard !invalid else { throw unsupported }
         }
-        try verify(selection: expected.selection)
+        let active = try verifyActiveInput()
+        let beforeTotal = try? active.field.read(kAXNumberOfCharactersAttribute) as? Int
+        let beforeSelection = try? active.field.selectedRange()
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot(pasteboard: pasteboard)
         let item = NSPasteboardItem()
@@ -392,33 +365,34 @@ private struct PasteboardSnapshot {
         down.post(tap: .cghidEventTap)
         try await Task.sleep(for: .milliseconds(10))
         up.post(tap: .cghidEventTap)
-        return try await waitForConfirmation(text, delays: [40, 60, 100, 150, 200])
+        return try await waitForConfirmation(text, field: active.field,
+                                             beforeTotal: beforeTotal, beforeSelection: beforeSelection,
+                                             delays: [40, 60, 100, 150, 200])
     }
 
-    private func waitForConfirmation(_ text: String, delays: [Int]) async throws -> Bool {
+    private func waitForConfirmation(_ text: String, field: AXUIElement, beforeTotal: Int?,
+                                     beforeSelection: NSRange?, delays: [Int]) async throws -> Bool {
         for delay in delays {
             if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
-            guard !invalid, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == focus.pid
-            else { throw unsupported }
-            let now = try Focus.current()
-            guard now.pid == focus.pid, now.launch == focus.launch, CFEqual(now.window, focus.window) else {
-                throw unsupported
-            }
-            if confirmWritten(text, in: focus.field)
-                || (!CFEqual(now.field, focus.field) && confirmWritten(text, in: now.field)) {
+            let now = try verifyActiveInput()
+            if confirmWritten(text, in: field, beforeTotal: beforeTotal, beforeSelection: beforeSelection)
+                || (!CFEqual(now.field, field)
+                    && confirmWritten(text, in: now.field, beforeTotal: beforeTotal, beforeSelection: beforeSelection)) {
                 return true
             }
         }
         return false
     }
 
-    private func confirmWritten(_ text: String, in field: AXUIElement) -> Bool {
-        let written = NSRange(location: range.location, length: text.utf16.count)
+    private func confirmWritten(_ text: String, in field: AXUIElement, beforeTotal: Int?,
+                                beforeSelection: NSRange?) -> Bool {
+        let baseRange = beforeSelection ?? range
+        let baseTotal = beforeTotal ?? total
+        let written = NSRange(location: baseRange.location, length: text.utf16.count)
         if let actual = try? field.string(written), actual.utf8.elementsEqual(text.utf8) { return true }
-        let expectedTotal = total - range.length + text.utf16.count
+        let expectedTotal = baseTotal - baseRange.length + text.utf16.count
         if let value = try? field.read(kAXValueAttribute) as? String {
-            if total == 0 {
+            if baseTotal == 0 {
                 let trimmedValue = value.trimmingCharacters(in: .newlines)
                 let trimmedText = text.trimmingCharacters(in: .newlines)
                 if value.utf8.elementsEqual(text.utf8) || trimmedValue.utf8.elementsEqual(trimmedText.utf8) {
@@ -432,7 +406,7 @@ private struct PasteboardSnapshot {
         if let count = try? field.read(kAXNumberOfCharactersAttribute) as? Int,
            count == expectedTotal,
            let cursor = try? field.selectedRange(),
-           cursor == NSRange(location: range.location + text.utf16.count, length: 0) {
+           cursor == NSRange(location: baseRange.location + text.utf16.count, length: 0) {
             return true
         }
         return false
@@ -463,7 +437,6 @@ private struct PasteboardSnapshot {
                 surroundings: prior.surroundings, writableAndFocusedWithoutComposition: true)
             try verify(selection: expected.selection)
         } catch {
-            invalidate()
             throw AXInsertionError.invalidated
         }
     }
