@@ -81,12 +81,6 @@ public struct ScreenCaptureSettingsView: View {
                     granted: CGPreflightScreenCaptureAccess(),
                     pane: "com.apple.preference.security?Privacy_ScreenCapture"
                 )
-                permissionRow(
-                    title: "辅助功能",
-                    subtitle: "仅用于自动滚动；未授权时可直接手动滚轮拼接",
-                    granted: AXIsProcessTrusted(),
-                    pane: "com.apple.preference.security?Privacy_Accessibility"
-                )
             }
         }
         .formStyle(.grouped)

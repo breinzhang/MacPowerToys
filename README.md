@@ -26,7 +26,7 @@ MacPowerToys integrates seven independently toggleable native tools into the mac
 | **Voice Input** | Hold to speak with a non-activating 96×22 Liquid Glass audio capsule above the Dock, streaming incremental text into the active cursor with optional single-pass polish on release. | Hold `⌃⌥D` |
 | **Standalone Recording** | Records long audio in recoverable CAF segments and atomically exports `.m4a`. Saves audio first, then asks whether to transcribe & polish to a `.txt` file or the clipboard. | Toggle `⌃⌥R` |
 | **Pomodoro Timer** | Monotonic `SuspendingClock` countdown, minimalist cyberpunk HUD, conservative screen-lock freeze, atomic state recovery, and optional silent notifications. | Menu bar item |
-| **Screen Capture** | Multi-display freeze with window snapping, vector annotations (rectangle, arrow, brush, pixelate/blur mosaic, text), hybrid auto/manual scrolling capture with sticky header/footer removal, scrollable long-image editor, and floating pin-to-screen windows with right-click delete. | Area `⌃⌥S` / Scroll customizable |
+| **Screen Capture** | Multi-display freeze with window snapping, vector annotations (rectangle, arrow, brush, pixelate/blur mosaic, text), manual scrolling capture with live preview and sticky header/footer removal, scrollable long-image editor, and floating pin-to-screen windows with right-click delete. | Area `⌃⌥S` / Scroll customizable |
 
 ## System Requirements
 

@@ -5,6 +5,7 @@ public enum ScrollStitchOutcome: Equatable, Sendable {
     case initialized(totalHeight: Int)
     case appended(deltaY: Int, totalHeight: Int)
     case unchanged
+    case scrolledUp
     case overlapLost
     case reachedLimit(totalHeight: Int)
 }
@@ -63,7 +64,7 @@ public final class ScrollStitcher: @unchecked Sendable {
         }
 
         // Check if entire frame is effectively unchanged (excluding minor right-edge scrollbar flicker).
-        if wholeFrameMAD(previousLuma, luma) < 1.5 {
+        if wholeFrameMAD(previousLuma, luma) < 0.8 {
             return .unchanged
         }
 
@@ -84,16 +85,52 @@ public final class ScrollStitcher: @unchecked Sendable {
         guard viewportHeight >= 24 else { return .overlapLost }
 
         // Check if the scrolling viewport itself did not change (e.g. only blinking caret in header/footer).
-        if rangeMAD(previousLuma, luma, startRow: viewportTop, endRow: viewportBottom) < 1.5 {
+        let zeroShiftMAD = rangeMAD(previousLuma, luma, startRow: viewportTop, endRow: viewportBottom)
+        if zeroShiftMAD < 0.8 {
             return .unchanged
         }
 
-        guard let shift = findDownwardShift(
+        let bestDown = findShift(
             previous: previousLuma,
             current: luma,
             viewportTop: viewportTop,
-            viewportBottom: viewportBottom
-        ) else {
+            viewportBottom: viewportBottom,
+            downward: true,
+            zeroShiftMAD: zeroShiftMAD
+        )
+        let bestUp = findShift(
+            previous: previousLuma,
+            current: luma,
+            viewportTop: viewportTop,
+            viewportBottom: viewportBottom,
+            downward: false,
+            zeroShiftMAD: zeroShiftMAD
+        )
+
+        // Compare downward vs upward matches head-to-head so scrolling up on repeating list/card UIs
+        // never aliases onto a worse downward shift.
+        if let up = bestUp {
+            if let down = bestDown {
+                if up.mad + 0.5 < down.mad || (abs(up.mad - down.mad) <= 0.5 && up.shift < down.shift) {
+                    return .scrolledUp
+                }
+            } else {
+                return .scrolledUp
+            }
+        }
+
+        guard let shift = bestDown?.shift else {
+            // If most rows in the viewport did not move (e.g. cursor hover highlight, scrollbar fade, blinking caret),
+            // treat as unchanged rather than falsely warning that scrolling was too fast.
+            if zeroShiftMAD < 6.0 || unchangedRowRatio(
+                previousLuma,
+                luma,
+                startRow: viewportTop,
+                endRow: viewportBottom,
+                threshold: 4.5
+            ) >= 0.55 {
+                return .unchanged
+            }
             return .overlapLost
         }
 
@@ -338,16 +375,64 @@ public final class ScrollStitcher: @unchecked Sendable {
         return (confirmedTop, confirmedBottom)
     }
 
-    private func findDownwardShift(
+    private func unchangedRowRatio(
+        _ a: LumaFrame,
+        _ b: LumaFrame,
+        startRow: Int,
+        endRow: Int,
+        threshold: Float
+    ) -> Float {
+        let count = endRow - startRow
+        guard count > 0 else { return 1 }
+        let samples = min(count, 48)
+        let step = max(1, count / samples)
+        var unchanged = 0
+        var measured = 0
+        var y = startRow
+        while y < endRow {
+            if rowMAD(a, rowA: y, b, rowB: y) < threshold {
+                unchanged += 1
+            }
+            measured += 1
+            y += step
+        }
+        return measured > 0 ? Float(unchanged) / Float(measured) : 1
+    }
+
+    private func findShift(
         previous: LumaFrame,
         current: LumaFrame,
         viewportTop: Int,
-        viewportBottom: Int
-    ) -> Int? {
+        viewportBottom: Int,
+        downward: Bool,
+        zeroShiftMAD: Float
+    ) -> (shift: Int, mad: Float)? {
         let viewportHeight = viewportBottom - viewportTop
-        let minOverlap = max(24, Int(Double(viewportHeight) * 0.15))
+        let minOverlap = max(24, Int(Double(viewportHeight) * 0.12))
         let maxShift = viewportHeight - minOverlap
         guard maxShift >= 1 else { return nil }
+
+        func meanScore(shift: Int, sampleTarget: Int) -> Float {
+            let overlap = viewportHeight - shift
+            guard overlap > 0 else { return Float.greatestFiniteMagnitude }
+            let samples = min(overlap, sampleTarget)
+            var sum: Float = 0
+            if samples == overlap {
+                for i in 0..<overlap {
+                    let rowA = downward ? viewportTop + shift + i : viewportTop + i
+                    let rowB = downward ? viewportTop + i : viewportTop + shift + i
+                    sum += abs(previous.rowMeans[rowA] - current.rowMeans[rowB])
+                }
+                return sum / Float(overlap)
+            }
+            for k in 0..<samples {
+                let i = (k * (overlap - 1)) / max(1, samples - 1)
+                let rowA = downward ? viewportTop + shift + i : viewportTop + i
+                let rowB = downward ? viewportTop + i : viewportTop + shift + i
+                sum += abs(previous.rowMeans[rowA] - current.rowMeans[rowB])
+            }
+            return sum / Float(samples)
+        }
 
         func score(shift: Int, sampleTarget: Int) -> Float {
             let overlap = viewportHeight - shift
@@ -356,32 +441,53 @@ public final class ScrollStitcher: @unchecked Sendable {
             var sum: Float = 0
             if samples == overlap {
                 for i in 0..<overlap {
-                    sum += rowMAD(previous, rowA: viewportTop + shift + i, current, rowB: viewportTop + i)
+                    let rowA = downward ? viewportTop + shift + i : viewportTop + i
+                    let rowB = downward ? viewportTop + i : viewportTop + shift + i
+                    sum += rowMAD(previous, rowA: rowA, current, rowB: rowB)
                 }
                 return sum / Float(overlap)
             }
             for k in 0..<samples {
                 let i = (k * (overlap - 1)) / max(1, samples - 1)
-                sum += rowMAD(previous, rowA: viewportTop + shift + i, current, rowB: viewportTop + i)
+                let rowA = downward ? viewportTop + shift + i : viewportTop + i
+                let rowB = downward ? viewportTop + i : viewportTop + shift + i
+                sum += rowMAD(previous, rowA: rowA, current, rowB: rowB)
             }
             return sum / Float(samples)
         }
 
-        // Stage 1: coarse search across full range + dense micro-scroll range.
-        var candidates: [(shift: Int, mad: Float)] = []
-        let coarseStride = maxShift > 60 ? 2 : 1
+        // Stage 1: fast 1px row-mean lower-bound scan across full range.
+        var meanCandidates: [(shift: Int, mad: Float)] = []
+        meanCandidates.reserveCapacity(maxShift)
+        for dy in 1...maxShift {
+            meanCandidates.append((dy, meanScore(shift: dy, sampleTarget: 32)))
+        }
+        meanCandidates.sort { $0.mad < $1.mad }
+
+        // Stage 2: verify top mean-filtered candidates + dense micro-scrolls + uniform backup grid with full rowMAD.
+        var coarseTested = Set<Int>()
+        var coarseCandidates: [(shift: Int, mad: Float)] = []
+        let meanSeeds = meanCandidates.prefix(24).map(\.shift)
+        for s in meanSeeds where coarseTested.insert(s).inserted {
+            coarseCandidates.append((s, score(shift: s, sampleTarget: 28)))
+        }
+        for s in 1...min(12, maxShift) where coarseTested.insert(s).inserted {
+            coarseCandidates.append((s, score(shift: s, sampleTarget: 28)))
+        }
+        let backupStride = max(4, maxShift / 80)
         var dy = 1
         while dy <= maxShift {
-            let mad = score(shift: dy, sampleTarget: 28)
-            candidates.append((dy, mad))
-            dy += coarseStride
+            if coarseTested.insert(dy).inserted {
+                coarseCandidates.append((dy, score(shift: dy, sampleTarget: 28)))
+            }
+            dy += backupStride
         }
-        candidates.sort { $0.mad < $1.mad }
+        coarseCandidates.sort { $0.mad < $1.mad }
 
-        // Stage 2: refine top candidates at 1px precision.
+        // Stage 3: refine top candidates at 1px precision.
         var tested = Set<Int>()
         var fineScores: [(shift: Int, mad: Float)] = []
-        let seeds = candidates.prefix(8).map(\.shift) + Array(1...min(10, maxShift))
+        let seeds = coarseCandidates.prefix(8).map(\.shift) + Array(1...min(10, maxShift))
         for seed in seeds {
             let lo = max(1, seed - 2)
             let hi = min(maxShift, seed + 2)
@@ -394,18 +500,23 @@ public final class ScrollStitcher: @unchecked Sendable {
         guard let best = fineScores.min(by: { $0.mad < $1.mad }) else { return nil }
 
         // Reject low-confidence matches (scrolled too fast / non-overlapping jump).
-        let confidenceThreshold: Float = 9.5
+        let confidenceThreshold: Float = 10.5
         guard best.mad <= confidenceThreshold else { return nil }
 
-        // Verify the match is actually better than zero shift (unless viewport is mostly flat).
-        let zeroShiftMAD = score(shift: 0, sampleTarget: 48)
-        guard best.mad + 0.8 < zeroShiftMAD else { return nil }
+        // Verify the match is actually better than zero shift.
+        guard best.mad + 0.5 < zeroShiftMAD else { return nil }
 
-        // Among near-identical matches (e.g. repeating list rows), prefer the smallest positive shift.
+        // Among distinct near-identical minima (e.g. repeating list rows), prefer the smallest positive shift,
+        // without pulling off the exact local minimum onto an adjacent +/-1..4px slope on mostly-white pages.
         let nearBest = fineScores
-            .filter { $0.mad <= best.mad + 1.0 }
+            .filter { candidate in
+                if candidate.mad <= best.mad + 0.05 {
+                    return true
+                }
+                return candidate.shift <= best.shift - 8 && candidate.mad <= best.mad + 0.35
+            }
             .min(by: { $0.shift < $1.shift })
 
-        return nearBest?.shift ?? best.shift
+        return nearBest ?? best
     }
 }

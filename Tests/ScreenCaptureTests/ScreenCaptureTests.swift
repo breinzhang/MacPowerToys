@@ -288,6 +288,96 @@ private func pixelRGBA(_ image: CGImage, x: Int, yFromTop: Int) throws -> (UInt8
     #expect(limited.totalHeightPixels == 1000)
 }
 
+@Test func scrollStitcherHandlesLocalHoverChangeUpwardScrollAndPixelAlignment() throws {
+    let document = try makePatternedTallImage(width: 320, height: 1200)
+    let stitcher = ScrollStitcher(maxHeightPixels: 5000)
+    let frameH = 360
+
+    let frame0 = try #require(document.cropping(to: CGRect(x: 0, y: 120, width: 320, height: frameH)))
+    #expect(stitcher.append(frame: frame0) == .initialized(totalHeight: frameH))
+
+    // Simulate a local hover highlight (e.g., button highlight / blinking widget) without scrolling.
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    let hoverCtx = try #require(CGContext(
+        data: nil,
+        width: 320,
+        height: frameH,
+        bitsPerComponent: 8,
+        bytesPerRow: 320 * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    ))
+    hoverCtx.draw(frame0, in: CGRect(x: 0, y: 0, width: 320, height: frameH))
+    hoverCtx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 0, alpha: 1))
+    hoverCtx.fill(CGRect(x: 40, y: 140, width: 120, height: 32))
+    let hoveredFrame = try #require(hoverCtx.makeImage())
+    #expect(stitcher.append(frame: hoveredFrame) == .unchanged)
+    #expect(stitcher.totalHeightPixels == frameH)
+
+    // Scroll down normally.
+    let frameDown = try #require(document.cropping(to: CGRect(x: 0, y: 210, width: 320, height: frameH)))
+    #expect(stitcher.append(frame: frameDown) == .appended(deltaY: 90, totalHeight: frameH + 90))
+
+    // Scroll back up slightly: should report .scrolledUp, not .overlapLost, and keep stitched height intact.
+    let frameUp = try #require(document.cropping(to: CGRect(x: 0, y: 150, width: 320, height: frameH)))
+    #expect(stitcher.append(frame: frameUp) == .scrolledUp)
+    #expect(stitcher.totalHeightPixels == frameH + 90)
+
+    // Continue scrolling down past the previous watermark: stitches cleanly.
+    let frameDownMore = try #require(document.cropping(to: CGRect(x: 0, y: 290, width: 320, height: frameH)))
+    #expect(stitcher.append(frame: frameDownMore) == .appended(deltaY: 80, totalHeight: frameH + 170))
+
+    // Repeating-card layout: scrolling up must report .scrolledUp rather than aliasing onto the next card down.
+    let cardListCtx = try #require(CGContext(
+        data: nil,
+        width: 320,
+        height: 1200,
+        bitsPerComponent: 8,
+        bytesPerRow: 320 * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    ))
+    cardListCtx.setFillColor(CGColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1))
+    cardListCtx.fill(CGRect(x: 0, y: 0, width: 320, height: 1200))
+    for i in 0..<10 {
+        let y = CGFloat(i * 120)
+        cardListCtx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        cardListCtx.fill(CGRect(x: 12, y: y + 8, width: 296, height: 104))
+        // Small unique colored badge per card (most of the card is identical white layout).
+        cardListCtx.setFillColor(CGColor(
+            srgbRed: CGFloat((i * 53) % 255) / 255,
+            green: CGFloat((i * 97) % 255) / 255,
+            blue: CGFloat((i * 151) % 255) / 255,
+            alpha: 1
+        ))
+        cardListCtx.fill(CGRect(x: 24 + CGFloat(i % 4) * 18, y: y + 24, width: 36, height: 36))
+    }
+    let repeatingCards = try #require(cardListCtx.makeImage())
+    let cardStitcher = ScrollStitcher(maxHeightPixels: 5000)
+    let c0 = try #require(repeatingCards.cropping(to: CGRect(x: 0, y: 240, width: 320, height: 360)))
+    let cDown = try #require(repeatingCards.cropping(to: CGRect(x: 0, y: 300, width: 320, height: 360)))
+    let cUp = try #require(repeatingCards.cropping(to: CGRect(x: 0, y: 260, width: 320, height: 360)))
+    #expect(cardStitcher.append(frame: c0) == .initialized(totalHeight: 360))
+    #expect(cardStitcher.append(frame: cDown) == .appended(deltaY: 60, totalHeight: 420))
+    #expect(cardStitcher.append(frame: cUp) == .scrolledUp)
+    #expect(cardStitcher.totalHeightPixels == 420)
+
+    // Verify fractional selection rect aligns identically between pixelCropRect and SCStream parameters.
+    let screenSize = CGSize(width: 1512, height: 982)
+    let geometry = CaptureGeometry(screen: CGRect(origin: .zero, size: screenSize))
+    let fractionalLocal = CGRect(x: 100.3, y: 120.7, width: 400.4, height: 300.6)
+    let cropRect = try #require(geometry.pixelCropRect(for: fractionalLocal, imageWidth: 3024, imageHeight: 1964))
+    let streamParams = try #require(ScrollingCaptureController.alignedStreamCaptureParameters(
+        localSourceRect: fractionalLocal,
+        contentSize: screenSize,
+        pointPixelScale: 2.0
+    ))
+    #expect(streamParams.width == Int(cropRect.width))
+    #expect(streamParams.height == Int(cropRect.height))
+    #expect(Int((streamParams.sourceRect.width * 2.0).rounded()) == streamParams.width)
+    #expect(Int((streamParams.sourceRect.height * 2.0).rounded()) == streamParams.height)
+}
+
 @MainActor @Test func pinnedImageSupportsZoomOpacityAndRightClickDelete() async throws {
     _ = NSApplication.shared
     let lifecycle = LifecycleCoordinator(enabled: [.screenCapture])
