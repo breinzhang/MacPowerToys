@@ -306,3 +306,98 @@ private func disposableApp(id: String, url: URL) async throws -> NSRunningApplic
     #expect(model.snapshot?.rows.map(\.id) == [.stable(own)])
     #expect(model.selected?.id == .stable(own))
 }
+
+@Test func trendGeometrySegmentsAndFill() {
+    let base = ContinuousClock.now
+    let now = Date()
+    let size = CGSize(width: 120, height: 40)
+    func sample(
+        secondsAgo: Double,
+        cpu: Reading,
+        memory: Reading = .unavailable(.firstSample),
+        totalMemory: UInt64 = 1000,
+        discontinuity: Bool = false
+    ) -> SystemSample {
+        SystemSample(
+            instant: base - .milliseconds(Int64(secondsAgo * 1000)),
+            timestamp: now,
+            cpu: cpu,
+            memory: memory,
+            gpu: .unavailable(.firstSample),
+            totalMemory: totalMemory,
+            discontinuity: discontinuity
+        )
+    }
+
+    let history = [
+        sample(secondsAgo: 30, cpu: .value(20, unit: "%", source: "test")),
+        sample(secondsAgo: 25, cpu: .value(150, unit: "%", source: "test")),
+        sample(secondsAgo: 20, cpu: .unavailable(.firstSample)),
+        sample(secondsAgo: 18, cpu: .value(40, unit: "%", source: "test")),
+        sample(secondsAgo: 10, cpu: .value(-10, unit: "%", source: "test"), discontinuity: true),
+        sample(secondsAgo: 5, cpu: .value(50, unit: "%", source: "test")),
+        sample(secondsAgo: 0, cpu: .value(25, unit: "%", source: "test"))
+    ]
+    let snapshot = MonitorSnapshot(
+        system: history[history.count - 1],
+        interval: .seconds(5),
+        rows: [],
+        history: history,
+        enumerated: false,
+        topProcesses: []
+    )
+
+    let geometry = TrendGeometry.build(sample: snapshot, key: \.cpu, size: size)
+    #expect(geometry.segments.count == 2)
+    #expect(geometry.segments[0].count == 2)
+    #expect(geometry.segments[1].count == 3)
+    #expect(geometry.topY == 0)
+    #expect(geometry.segments.flatMap { $0 }.allSatisfy { (0...size.height).contains($0.y) })
+
+    let stroke = geometry.strokePath()
+    let fill = geometry.fillPath(bottomY: size.height)
+    #expect(!stroke.isEmpty)
+    #expect(abs(fill.boundingRect.minY - 0) < 0.001)
+    #expect(abs(fill.boundingRect.maxY - size.height) < 0.001)
+
+    let zeroMemoryHistory = [
+        sample(secondsAgo: 10, cpu: .value(10, unit: "%", source: "test"), memory: .value(500, unit: "B", source: "test"), totalMemory: 0),
+        sample(secondsAgo: 0, cpu: .value(20, unit: "%", source: "test"), memory: .value(600, unit: "B", source: "test"), totalMemory: 0)
+    ]
+    let zeroMemorySnapshot = MonitorSnapshot(
+        system: zeroMemoryHistory[1],
+        interval: .seconds(10),
+        rows: [],
+        history: zeroMemoryHistory,
+        enumerated: false,
+        topProcesses: []
+    )
+    let memoryGeometry = TrendGeometry.build(sample: zeroMemorySnapshot, key: \.memory, size: size)
+    #expect(memoryGeometry.segments.isEmpty)
+    #expect(memoryGeometry.topY == nil)
+    #expect(memoryGeometry.fillPath(bottomY: size.height).isEmpty)
+
+    let emptySnapshot = MonitorSnapshot(
+        system: history[history.count - 1],
+        interval: nil,
+        rows: [],
+        history: [],
+        enumerated: false,
+        topProcesses: []
+    )
+    let emptyGeometry = TrendGeometry.build(sample: emptySnapshot, key: \.cpu, size: size)
+    #expect(emptyGeometry.segments.isEmpty && emptyGeometry.topY == nil)
+    #expect(emptyGeometry.strokePath().isEmpty && emptyGeometry.fillPath(bottomY: size.height).isEmpty)
+
+    let singleSnapshot = MonitorSnapshot(
+        system: history[history.count - 1],
+        interval: nil,
+        rows: [],
+        history: [history[history.count - 1]],
+        enumerated: false,
+        topProcesses: []
+    )
+    let singleGeometry = TrendGeometry.build(sample: singleSnapshot, key: \.cpu, size: size)
+    #expect(singleGeometry.segments.isEmpty && singleGeometry.topY == nil)
+    #expect(singleGeometry.strokePath().isEmpty && singleGeometry.fillPath(bottomY: size.height).isEmpty)
+}

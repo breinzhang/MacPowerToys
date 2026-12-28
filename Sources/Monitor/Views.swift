@@ -1,5 +1,62 @@
 import SwiftUI
 
+struct TrendGeometry {
+    let segments: [[CGPoint]]
+    let topY: CGFloat?
+
+    static func build(sample: MonitorSnapshot, key: KeyPath<SystemSample, Reading>, size: CGSize) -> TrendGeometry {
+        guard size.width > 0, size.height > 0 else {
+            return TrendGeometry(segments: [], topY: nil)
+        }
+        var segments: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        func flush() {
+            if current.count >= 2 { segments.append(current) }
+            current.removeAll(keepingCapacity: true)
+        }
+        for point in sample.history {
+            guard let n = point[keyPath: key].number,
+                  key != \.memory || point.totalMemory > 0
+            else {
+                flush()
+                continue
+            }
+            if point.discontinuity { flush() }
+            let rawFraction = key == \.memory ? n / Double(point.totalMemory) : n / 100
+            let fraction = min(max(rawFraction, 0), 1)
+            let age = (sample.system.instant - point.instant).secondsValue
+            current.append(CGPoint(x: size.width * (1 - age / 60), y: size.height * (1 - fraction)))
+        }
+        flush()
+        let topY = segments.lazy.flatMap { $0 }.map(\.y).min()
+        return TrendGeometry(segments: segments, topY: topY)
+    }
+
+    func strokePath() -> Path {
+        var path = Path()
+        for segment in segments {
+            path.move(to: segment[0])
+            for point in segment.dropFirst() {
+                path.addLine(to: point)
+            }
+        }
+        return path
+    }
+
+    func fillPath(bottomY: CGFloat) -> Path {
+        var path = Path()
+        for segment in segments {
+            path.move(to: CGPoint(x: segment[0].x, y: bottomY))
+            for point in segment {
+                path.addLine(to: point)
+            }
+            path.addLine(to: CGPoint(x: segment[segment.count - 1].x, y: bottomY))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
 private struct Trends: View {
     let model: MonitorModel
 
@@ -27,17 +84,24 @@ private struct Trends: View {
             Text(label).font(.headline)
             Text(current.display).monospacedDigit()
             Canvas { context, size in
-                var path = Path()
-                var connected = false
-                for point in sample.history {
-                    guard let n = point[keyPath: key].number else { connected = false; continue }
-                    let fraction = key == \.memory ? n / Double(point.totalMemory) : n / 100
-                    let age = (sample.system.instant - point.instant).secondsValue
-                    let p = CGPoint(x: size.width * (1 - age / 60), y: size.height * (1 - fraction))
-                    if connected && !point.discontinuity { path.addLine(to: p) } else { path.move(to: p) }
-                    connected = true
+                let geometry = TrendGeometry.build(sample: sample, key: key, size: size)
+                if let topY = geometry.topY, topY < size.height {
+                    let shading = GraphicsContext.Shading.linearGradient(
+                        Gradient(stops: [
+                            .init(color: color.opacity(0.36), location: 0),
+                            .init(color: color.opacity(0.14), location: 0.65),
+                            .init(color: color.opacity(0), location: 1)
+                        ]),
+                        startPoint: CGPoint(x: 0, y: topY),
+                        endPoint: CGPoint(x: 0, y: size.height)
+                    )
+                    context.fill(geometry.fillPath(bottomY: size.height), with: shading)
                 }
-                context.stroke(path, with: .color(color), lineWidth: 1.5)
+                context.stroke(
+                    geometry.strokePath(),
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                )
             }.frame(height: 42).background(.quaternary.opacity(0.4)).accessibilityHidden(true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
