@@ -85,4 +85,21 @@ struct SelectionGeometry {
         }
         return below
     }
+
+    func resizedPanel(_ initial: CGRect, dx: CGFloat, dy: CGFloat, minSize: CGSize) -> CGRect {
+        let minWidth = min(minSize.width, screen.width)
+        let minHeight = min(minSize.height, screen.height)
+        let maxWidth = max(minWidth, min(screen.width, screen.maxX - initial.minX))
+        let maxHeight = max(minHeight, min(screen.height, initial.maxY - screen.minY))
+        var width = min(maxWidth, max(minWidth, initial.width + dx))
+        // 跨零坐标时，左上角加上宽度可能向上舍入到屏幕外。
+        while initial.minX + width > screen.maxX && width > minWidth { width = width.nextDown }
+        var height = min(maxHeight, max(minHeight, initial.height - dy))
+        var y = initial.maxY - height
+        if y < screen.minY {
+            y = screen.minY
+            height = max(minHeight, initial.maxY - y)
+        }
+        return CGRect(x: initial.minX, y: y, width: width, height: height)
+    }
 }

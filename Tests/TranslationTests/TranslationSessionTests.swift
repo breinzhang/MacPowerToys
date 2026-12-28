@@ -370,3 +370,112 @@ private final class Loopback: Sendable {
     #expect(session.output == "译文" && session.selection == nil && session.recognitions == 0)
     session.cancel()
 }
+
+@MainActor @Test func resultPanelResizeGeometry() {
+    let minSize = TranslationResult.minSize
+    let display = CGRect(x: -1200, y: -200, width: 1200, height: 800)
+    let geometry = SelectionGeometry(screen: display)
+    let initial = CGRect(x: -900, y: 0, width: 444, height: 402)
+
+    let enlarged = geometry.resizedPanel(initial, dx: 120, dy: -80, minSize: minSize)
+    #expect(enlarged == CGRect(x: -900, y: -80, width: 564, height: 482))
+    #expect(enlarged.minX == initial.minX && enlarged.maxY == initial.maxY)
+
+    let shrunk = geometry.resizedPanel(initial, dx: -500, dy: 500, minSize: minSize)
+    #expect(shrunk.size == minSize)
+    #expect(shrunk.minX == initial.minX && shrunk.maxY == initial.maxY)
+
+    let clamped = geometry.resizedPanel(initial, dx: 1500, dy: -1500, minSize: minSize)
+    #expect(clamped == CGRect(x: -900, y: -200, width: 900, height: 602))
+    #expect(display.contains(clamped))
+    #expect(clamped.minX == initial.minX && clamped.maxY == initial.maxY)
+
+    let fractional = CGRect(x: -99.9, y: -99.9, width: 300, height: 300)
+    let fractionalGeometry = SelectionGeometry(screen: fractional)
+    let fractionalInitial = CGRect(x: -49.8, y: -20.1, width: 150, height: 150)
+    let fractionalClamped = fractionalGeometry.resizedPanel(
+        fractionalInitial, dx: 500, dy: -500, minSize: CGSize(width: 120, height: 100)
+    )
+    #expect(fractional.contains(fractionalClamped))
+    #expect(fractionalClamped.minX == fractionalInitial.minX && fractionalClamped.maxY == fractionalInitial.maxY)
+
+    let smallScreen = CGRect(x: 0, y: 0, width: 260, height: 240)
+    let smallClamped = SelectionGeometry(screen: smallScreen).resizedPanel(
+        smallScreen, dx: 100, dy: -100, minSize: minSize
+    )
+    #expect(smallClamped == smallScreen)
+}
+
+@MainActor @Test func translationResultContainerBottomRightResize() throws {
+    _ = NSApplication.shared
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = TranslationSession(
+        lifecycle: LifecycleCoordinator(),
+        store: SettingsStore(directory: directory),
+        credentials: DirectoryCredentials(root: directory)
+    )
+    let screenBounds = CGRect(x: 100, y: 100, width: 800, height: 600)
+    let initialFrame = CGRect(x: 200, y: 200, width: 444, height: 402)
+    let panel = OverlayPanel(initialFrame, input: true)
+    var resizedSizes: [CGSize] = []
+    var interactionCount = 0
+    let container = TranslationResultContainerView(
+        rootView: TranslationResult(session: session),
+        minSize: TranslationResult.minSize,
+        onResize: { resizedSizes.append($0) },
+        onInteraction: { interactionCount += 1 }
+    )
+    container.resizeHandle.screenBoundsProvider = { _ in screenBounds }
+    panel.contentView = container
+    container.layoutSubtreeIfNeeded()
+
+    let handleSize = TranslationResultContainerView.handleSize
+    #expect(container.hostingView.frame == container.bounds)
+    #expect(container.resizeHandle.frame == CGRect(x: 444 - handleSize, y: 0, width: handleSize, height: handleSize))
+    #expect(container.resizeHandle.acceptsFirstMouse(for: nil))
+    #expect(container.resizeHandle.accessibilityRole() == .growArea)
+
+    let start = CGPoint(x: 635, y: 210)
+    let enlargedPoint = CGPoint(x: 735, y: 150)
+    container.resizeHandle.beginResize(window: panel, screenPoint: start)
+    container.resizeHandle.updateResize(window: panel, screenPoint: enlargedPoint)
+    container.resizeHandle.endResize(window: panel, screenPoint: enlargedPoint, localPoint: CGPoint(x: 10, y: 10))
+    container.layoutSubtreeIfNeeded()
+
+    #expect(panel.frame == CGRect(x: 200, y: 140, width: 544, height: 462))
+    #expect(panel.frame.minX == initialFrame.minX && panel.frame.maxY == initialFrame.maxY)
+    #expect(container.hostingView.frame == container.bounds)
+    #expect(container.resizeHandle.frame == CGRect(x: 544 - handleSize, y: 0, width: handleSize, height: handleSize))
+    #expect(resizedSizes.last == CGSize(width: 544, height: 462))
+    #expect(interactionCount >= 2)
+
+    let shrunkPoint = CGPoint(x: start.x - 400, y: start.y + 400)
+    container.resizeHandle.beginResize(window: panel, screenPoint: start)
+    container.resizeHandle.updateResize(window: panel, screenPoint: shrunkPoint)
+    container.resizeHandle.endResize(window: panel, screenPoint: shrunkPoint, localPoint: .zero)
+    container.layoutSubtreeIfNeeded()
+
+    #expect(panel.frame.size == TranslationResult.minSize)
+    #expect(panel.frame.minX == initialFrame.minX && panel.frame.maxY == initialFrame.maxY)
+    #expect(container.hostingView.frame == container.bounds)
+    #expect(
+        container.resizeHandle.frame
+            == CGRect(x: TranslationResult.minSize.width - handleSize, y: 0, width: handleSize, height: handleSize))
+    #expect(resizedSizes.last == TranslationResult.minSize)
+
+    let overflowPoint = CGPoint(x: start.x + 1000, y: start.y - 1000)
+    container.resizeHandle.beginResize(window: panel, screenPoint: start)
+    container.resizeHandle.updateResize(window: panel, screenPoint: overflowPoint)
+    container.resizeHandle.endResize(window: panel, screenPoint: overflowPoint, localPoint: CGPoint(x: -10, y: -10))
+    container.layoutSubtreeIfNeeded()
+
+    #expect(panel.frame == CGRect(x: 200, y: 100, width: 700, height: 502))
+    #expect(screenBounds.contains(panel.frame))
+    #expect(panel.frame.minX == initialFrame.minX && panel.frame.maxY == initialFrame.maxY)
+    #expect(container.hostingView.frame == container.bounds)
+    #expect(container.resizeHandle.frame == CGRect(x: 700 - handleSize, y: 0, width: handleSize, height: handleSize))
+    #expect(resizedSizes.last == CGSize(width: 700, height: 502))
+
+    panel.contentView = nil
+}

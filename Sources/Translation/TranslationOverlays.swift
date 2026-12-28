@@ -6,7 +6,7 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-private final class OverlayPanel: NSPanel {
+final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { acceptsInput }
     var acceptsInput = false
     init(_ frame: CGRect, input: Bool) {
@@ -42,88 +42,304 @@ private struct Toolbar: View {
     }
 }
 
-private struct TranslationResult: View {
+struct TranslationResult: View {
     @Bindable var session: TranslationSession
     static let size = CGSize(width: 444, height: 402)
+    static let minSize = CGSize(width: 320, height: 300)
     static let languages = ["简体中文", "英语", "日语"]
     @State private var custom = false
     @State private var editing = false
+    private static func sourceBoxHeight(for containerHeight: CGFloat) -> CGFloat {
+        min(260, max(48, floor((containerHeight - 212) * 0.42)))
+    }
     var body: some View {
         let busy = session.phase == .translating
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Picker(
-                    "目标语言",
-                    selection: Binding(
-                        get: { custom || !Self.languages.contains(session.language) ? "自填" : session.language },
-                        set: { value in
-                            custom = value == "自填"
-                            session.language = custom ? "" : value
-                            if !custom { session.retry() }
-                        })
-                ) {
-                    ForEach(Self.languages + ["自填"], id: \.self) { Text($0).tag($0) }
-                }.pickerStyle(.menu).disabled(busy)
-                if custom || !Self.languages.contains(session.language) {
-                    TextField("目标语言", text: $session.language).disabled(busy).onSubmit { session.retry() }
+        GeometryReader { proxy in
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Picker(
+                        "目标语言",
+                        selection: Binding(
+                            get: { custom || !Self.languages.contains(session.language) ? "自填" : session.language },
+                            set: { value in
+                                custom = value == "自填"
+                                session.language = custom ? "" : value
+                                if !custom { session.retry() }
+                            })
+                    ) {
+                        ForEach(Self.languages + ["自填"], id: \.self) { Text($0).tag($0) }
+                    }.pickerStyle(.menu).disabled(busy)
+                    if custom || !Self.languages.contains(session.language) {
+                        TextField("目标语言", text: $session.language).disabled(busy).onSubmit { session.retry() }
+                    }
+                    Spacer()
+                    Button("关闭", systemImage: "xmark", action: session.cancel).labelStyle(.iconOnly)
                 }
-                Spacer()
-                Button("关闭", systemImage: "xmark", action: session.cancel).labelStyle(.iconOnly)
-            }
-            Divider()
-            HStack {
-                Text("原文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Button(editing ? "完成编辑" : "编辑原文", systemImage: editing ? "checkmark" : "pencil") {
-                    editing.toggle()
+                Divider()
+                HStack {
+                    Text("原文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(editing ? "完成编辑" : "编辑原文", systemImage: editing ? "checkmark" : "pencil") {
+                        editing.toggle()
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(busy)
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(busy)
-            }
-            Group {
-                if busy && session.source.isEmpty {
-                    ProgressView("正在读取原文…").controlSize(.small).frame(maxWidth: .infinity)
-                } else if !editing || busy {
-                    ScrollView {
-                        Text(session.source).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.padding(.horizontal, 5)
-                } else {
-                    TextEditor(text: $session.source).scrollContentBackground(.hidden).accessibilityLabel("原文")
-                }
-            }
-            .font(.body).lineSpacing(4)
-            .frame(height: 99, alignment: .topLeading)
-            .padding(8)
-            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
-            Text("译文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Group {
-                if busy {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(session.source.isEmpty ? "等待读取原文" : "正在翻译…").foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if !session.output.isEmpty {
-                                Text(session.output).textSelection(.enabled).font(.body).lineSpacing(4)
-                            }
-                            if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if busy && session.source.isEmpty {
+                        ProgressView("正在读取原文…").controlSize(.small).frame(maxWidth: .infinity)
+                    } else if !editing || busy {
+                        ScrollView {
+                            Text(session.source).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.padding(.horizontal, 5)
+                    } else {
+                        TextEditor(text: $session.source).scrollContentBackground(.hidden).accessibilityLabel("原文")
                     }
                 }
-            }.frame(maxHeight: .infinity)
-            Divider()
-            HStack {
-                Spacer()
-                Button("复制译文", action: session.copyTranslation).disabled(session.output.isEmpty)
-                Button(session.output.isEmpty ? "重试" : "重新翻译", action: session.retry).disabled(busy)
-                    .keyboardShortcut(.defaultAction)
+                .font(.body).lineSpacing(4)
+                .frame(height: Self.sourceBoxHeight(for: proxy.size.height), alignment: .topLeading)
+                .padding(8)
+                .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+                Text("译文").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                Group {
+                    if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(session.source.isEmpty ? "等待读取原文" : "正在翻译…").foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if !session.output.isEmpty {
+                                    Text(session.output).textSelection(.enabled).font(.body).lineSpacing(4)
+                                }
+                                if !session.message.isEmpty { Text(session.message).foregroundStyle(.secondary) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }.frame(maxHeight: .infinity)
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("复制译文", action: session.copyTranslation).disabled(session.output.isEmpty)
+                    Button(session.output.isEmpty ? "重试" : "重新翻译", action: session.retry).disabled(busy)
+                        .keyboardShortcut(.defaultAction)
+                }.padding(.trailing, 10)
+            }
+            .onChange(of: busy) { if busy { editing = false } }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+final class CornerResizeHandleView: NSView {
+    let minSize: CGSize
+    var onResize: ((CGSize) -> Void)?
+    var onInteraction: (() -> Void)?
+    var screenBoundsProvider: ((NSWindow) -> CGRect)?
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var isDragging = false
+    private var dragStartPoint: CGPoint?
+    private var dragStartFrame: CGRect?
+    private var dragScreenBounds: CGRect?
+
+    private static var resizeCursor: NSCursor {
+        .frameResize(position: .bottomRight, directions: .all)
+    }
+
+    init(minSize: CGSize) {
+        self.minSize = minSize
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.growArea)
+        setAccessibilityLabel("调整窗口大小")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: Self.resizeCursor)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        Self.resizeCursor.set()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+        Self.resizeCursor.set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard !isDragging else { return }
+        isHovered = false
+        needsDisplay = true
+        NSCursor.arrow.set()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            dragStartPoint = nil
+            dragStartFrame = nil
+            dragScreenBounds = nil
+            if isHovered || isDragging {
+                isHovered = false
+                isDragging = false
+                NSCursor.arrow.set()
             }
         }
-        .onChange(of: busy) { if busy { editing = false } }
-        .padding(16).frame(width: Self.size.width, height: Self.size.height).background(
-            .regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let alpha: CGFloat = isHovered || isDragging ? 0.65 : 0.30
+        NSColor.labelColor.withAlphaComponent(alpha).setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = 1.5
+        path.lineCapStyle = .round
+        path.move(to: CGPoint(x: 9.0, y: 5.0))
+        path.line(to: CGPoint(x: 17.0, y: 13.0))
+        path.move(to: CGPoint(x: 13.0, y: 5.0))
+        path.line(to: CGPoint(x: 17.0, y: 9.0))
+        path.stroke()
+    }
+
+    func beginResize(window: NSWindow, screenPoint: CGPoint) {
+        dragStartPoint = screenPoint
+        dragStartFrame = window.frame
+        dragScreenBounds = resolveScreenBounds(for: window)
+        isDragging = true
+        needsDisplay = true
+        Self.resizeCursor.set()
+        onInteraction?()
+    }
+
+    func updateResize(window: NSWindow, screenPoint: CGPoint) {
+        guard let dragStartPoint, let dragStartFrame, let dragScreenBounds else { return }
+        let nextFrame = SelectionGeometry(screen: dragScreenBounds).resizedPanel(
+            dragStartFrame,
+            dx: screenPoint.x - dragStartPoint.x,
+            dy: screenPoint.y - dragStartPoint.y,
+            minSize: minSize
+        )
+        if window.frame != nextFrame {
+            window.setFrame(nextFrame, display: true, animate: false)
+            window.invalidateShadow()
+            onResize?(nextFrame.size)
+        }
+        onInteraction?()
+        Self.resizeCursor.set()
+    }
+
+    func endResize(window: NSWindow?, screenPoint: CGPoint?, localPoint: CGPoint?) {
+        if let window, let screenPoint {
+            updateResize(window: window, screenPoint: screenPoint)
+        }
+        dragStartPoint = nil
+        dragStartFrame = nil
+        dragScreenBounds = nil
+        isDragging = false
+        isHovered = localPoint.map { bounds.contains($0) } ?? false
+        needsDisplay = true
+        if isHovered {
+            Self.resizeCursor.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        beginResize(window: window, screenPoint: NSEvent.mouseLocation)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        updateResize(window: window, screenPoint: NSEvent.mouseLocation)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let localPoint = convert(event.locationInWindow, from: nil)
+        endResize(window: window, screenPoint: NSEvent.mouseLocation, localPoint: localPoint)
+    }
+
+    private func resolveScreenBounds(for window: NSWindow) -> CGRect {
+        if let provider = screenBoundsProvider { return provider(window) }
+        if let screen = window.screen { return screen.visibleFrame }
+        let best = NSScreen.screens.max {
+            let lhs = $0.frame.intersection(window.frame)
+            let rhs = $1.frame.intersection(window.frame)
+            let leftArea = lhs.isNull ? 0 : lhs.width * lhs.height
+            let rightArea = rhs.isNull ? 0 : rhs.width * rhs.height
+            return leftArea < rightArea
+        }
+        return best?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
+    }
+}
+
+final class TranslationResultContainerView: NSView {
+    static let handleSize: CGFloat = 22
+    let hostingView: NSView
+    let resizeHandle: CornerResizeHandleView
+
+    init<Content: View>(
+        rootView: Content,
+        minSize: CGSize,
+        onResize: @escaping (CGSize) -> Void,
+        onInteraction: @escaping () -> Void
+    ) {
+        let host = FirstMouseHostingView(rootView: rootView)
+        // 阻止 NSHostingView 反向锁定 NSPanel 尺寸，确保用户可以自由缩窄或拉大。
+        host.sizingOptions = []
+        hostingView = host
+        let handle = CornerResizeHandleView(minSize: minSize)
+        handle.onResize = onResize
+        handle.onInteraction = onInteraction
+        resizeHandle = handle
+        super.init(frame: .zero)
+        autoresizingMask = [.width, .height]
+        addSubview(hostingView)
+        addSubview(resizeHandle)
+        layoutSubviews()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        layoutSubviews()
+    }
+
+    private func layoutSubviews() {
+        hostingView.frame = bounds
+        resizeHandle.frame = CGRect(
+            x: bounds.width - Self.handleSize,
+            y: 0,
+            width: Self.handleSize,
+            height: Self.handleSize
+        )
     }
 }
 
@@ -270,6 +486,7 @@ final class SelectionCanvas: NSView {
     private var watch: Task<Void, Never>?
     private var capture: Task<Void, Never>?
     private var region = false
+    private var resultSize = TranslationResult.size
     private var sourcePID: pid_t?
     private var mouseDownPoint: CGPoint?
     public init(lifecycle: LifecycleCoordinator, store: SettingsStore, credentials: any CredentialStoreProtocol) {
@@ -547,12 +764,17 @@ final class SelectionCanvas: NSView {
             dismiss()
             return
         }
-        let size = result ? TranslationResult.size : CGSize(width: 80, height: 36)
+        let size = result ? resultSize : CGSize(width: 80, height: 36)
         let frame = SelectionGeometry(screen: display.visibleFrame).panel(session.rect, size: size)
         let panel = OverlayPanel(frame, input: result)
         if region { panel.level = .screenSaver }
         if result {
-            panel.contentView = FirstMouseHostingView(rootView: TranslationResult(session: session))
+            panel.contentView = TranslationResultContainerView(
+                rootView: TranslationResult(session: session),
+                minSize: TranslationResult.minSize,
+                onResize: { [weak self] newSize in self?.resultSize = newSize },
+                onInteraction: { [weak self] in self?.session.touch() }
+            )
         } else {
             panel.contentView = FirstMouseHostingView(rootView: Toolbar(session: session))
         }
